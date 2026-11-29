@@ -65,13 +65,6 @@ The compiled bridge ELF is written to `PS5-KBM-Bridge/out/etaHEN/payloads/ps5-kb
 
 ---
 
-## Roadmap / TODO
-
-* [ ] **Vehicle Follow-Cam Auto-Center Suppression:** Investigate and add an optional hook for the high-speed vehicle follow-camera (`0x470e4a0`) so the camera does not auto-center behind the car at high speed.
-* [ ] **Future GTA VI Patch Support:** Update RVAs as newer `PPSA38500` updates release.
-
----
-
 ## Credits & License
 
 * GTA VI Raw Aim reverse engineering, code cave & integration by [`soldsawn`](https://github.com/soldsawn).
