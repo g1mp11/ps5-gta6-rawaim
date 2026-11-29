@@ -9,3 +9,4 @@ PS5-KBM-Bridge/tests/test_usbfs
 PS5-KBM-Bridge/tests/host_server
 PS5-KBM-Bridge/tests/config_test.json
 PS5-KBM-Bridge/tests/host_config.ini
+HANDOFF.local.md

@@ -2,7 +2,7 @@
 
 **Author:** `soldsawn`  
 **GitHub Repository:** https://github.com/soldsawn/ps5-gta6-rawaim  
-**Release `v1.0.0`:** https://github.com/soldsawn/ps5-gta6-rawaim/releases/tag/v1.0.0  
+**Latest Release:** https://github.com/soldsawn/ps5-gta6-rawaim/releases/latest  
 **Target Title / Version:** Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)  
 **`VI-Patch` Compatibility:** Fully disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`); works simultaneously with 60 FPS + First-Person patches.
 
@@ -188,13 +188,12 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 
 ### Known Pitfalls (Do Not Repeat)
 1. **Line endings:** Keep Unix LF on `build_wsl.sh` (`sed -i 's/\r$//' build_wsl.sh`).
-2. **Git push:** `gh` auth lives on Windows — run `git push` from Windows, not inside WSL.
-3. **Dead leads:** `0x4c1a370` & `0x4c1f610` are inactive cameras (`hit=0`); `CPad+0x1d4/1d8` are calibration bounds, not live sticks.
-4. **SDK extraction:** Extract `ps5-payload-sdk.zip` with `unzip` (never Python `zipfile`) to preserve symlinks.
+2. **Dead leads:** `0x4c1a370` & `0x4c1f610` are inactive cameras (`hit=0`); `CPad+0x1d4/1d8` are calibration bounds, not live sticks.
+3. **SDK extraction:** Extract `ps5-payload-sdk.zip` with `unzip` (never Python `zipfile`) to preserve symlinks.
 
 ---
 
-## 5. Current Session Status & Roadmap / TODO (Next Sessions)
+## 5. Roadmap / TODO
 
 ### Released in `v1.1.0`
 * **Live-Memory Auto-Layer (`kbm_gta6_rawaim.c`, `kbm_engine.c/.h`, `kbm_bridge.c`):**
@@ -203,11 +202,12 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
   * Shows live on-screen DualSense icon → keyboard key mappings for the active mode/bindings on `http://<PS5>:8099`.
 * **Live PS5 Probes (`probe/probe_kbm.c`, `probe_kbm2.c`, `probe_kbm3.c`, `probe_veh.c`):**
   * Verified `ioKeyboardMouse` (`0x0e063540`) is live at engine level but PS5 `.meta` control maps only bind the 30 DualSense inputs in `InputStateTable` (`0x0d7b3390`), and PS5 UI has no PC icon atlas (`PROMPT_SRC1/2` `0x0d7b6674/78`).
+
 ### Next TODOs
 1. **Extended Playtest Polish:**
-   * Collect user feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases) and polish `gta6` bindings if needed.
+   * Collect feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases) and polish `gta6` bindings if needed.
 2. **Gentle Vehicle Follow-Cam Auto-Center (GTA V PC-Style):**
-   * User preference: **do NOT fully disable** vehicle auto-centering; instead tune/soften high-speed auto-centering (`0x470e4a0` / `0x472e900` called at `0x4bd4bf4`) to feel like **GTA V PC** (light centering while driving, never fighting mouse look).
+   * Goal: soften high-speed auto-centering (`0x470e4a0` / `0x472e900` called at `0x4bd4bf4`) to feel like **GTA V PC** (light centering while driving, never fighting mouse look) rather than disabling it completely.
 3. **Future GTA VI Patch Porting:**
    * Unpack new `eboot.bin` with `tools/unpack_fself.py`.
    * Search `.text` for `c5 f8 10 43 30 c5 f8 59 03 c5 f8 11 03` (`camLookAroundHelper::Update` hook site).
