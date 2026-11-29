@@ -1,39 +1,68 @@
 # Technical Handoff — GTA VI (`PPSA38500 v01.002.001`) Direct 1:1 Raw Mouse Aim
 
-**Author:** `soldsawn` (`https://github.com/soldsawn/ps5-gta6-rawaim`)
+**Author:** `soldsawn`  
+**GitHub Repository:** https://github.com/soldsawn/ps5-gta6-rawaim  
+**Release `v1.0.0`:** https://github.com/soldsawn/ps5-gta6-rawaim/releases/tag/v1.0.0  
+**Target Title / Version:** Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)  
+**`VI-Patch` Compatibility:** Fully disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`); works simultaneously with 60 FPS + First-Person patches.
 
-## 1. Verified RVAs (`PPSA38500 v01.002.001` `eboot.bin`)
+---
 
+## 1. Unpacked `eboot.elf` Binary Layout
+
+Unpacked from decrypted fSELF `eboot.bin` using `tools/unpack_fself.py` into `<repo>/work/eboot.elf` (gitignored).
+
+| Segment / Region | Virtual Address (`RVA`) | File Offset | Notes |
+| --- | --- | --- | --- |
+| `.text` (`PT_LOAD`) | `0x0000000` .. `0x8f692dc` | `0x4000` | Section headers stripped; disassemble slices with `objdump -D -b binary -m i386:x86-64 -M intel --adjust-vma=<va>` |
+| `.rodata` | `0x8f6c000` | `0x8f70000` | Math constants (`PI`, `2*PI`, `-PI`, etc.) |
+| `.data.rel.ro` | `0x9ecc000` .. `0xa3f0000` | — | Vtables are zero in file; populated at runtime via `R_X86_64_RELATIVE` in `RELA` |
+| `.data` / `.bss` | `0xa3f0000` .. `0xe7c54e8` | — | Globals & free `.bss` (`0xe7c0000..0xe7c5480`) |
+
+* **Stripped Metadata:** C++ RTTI and RAGE camera/input strings (`camThirdPerson*`, `INPUT_LOOK_*`) are stripped from `eboot.elf`.
+
+---
+
+## 2. Verified RVAs (`PPSA38500 v01.002.001`)
+
+### Camera & Look-Around System
+| Symbol / Role | RVA | Verified Behavior & Notes |
+| --- | --- | --- |
+| `g_camGameplayDirector` | `0x0adb8a30` | `*(uint64_t*)(base + 0xadb8a30)`; `active_cam = *(dir + 0x230)` (`vt = 0xa2df1d8`), unified across hipfire, weapon ADS, and vehicles |
+| `camFrame` Builder (`vt+0x108`) | `0x04b9a9a0` | Builds `camFrame` matrix at `[cam+0x20..0x58]` from `[cam+0x3c60]` (pos), `[cam+0x5960]` (lookVec), `[cam+0x42f0]` (up) |
+| Component Tick (`vt+0x110`) | `0x04b9acd0` | Iterates component arrays `+0x1a4`, `+0x1b4`, `+0x1c4` (all 25 components live inline inside the ~30 KB `active_cam` struct) |
+| `COMP 1a4[5]` Orbit Update | `0x04bd35b0` | `vt = 0x9fb3c80`; performs orbit orientation update, `[-pi, +pi]` heading wrap, and pitch clamping |
+| Orbit Add Site (previous hook) | `0x04bd4867` | 13B `c4 c1 78 10 47 fc c4 c1 78 58 5c 24 fc`; superseded by upstream `0x4b97483` |
+| **`camLookAroundHelper::Update`** | `0x04b96dc0` | Called by 3rd-person/vehicle/ADS (`0x4bd3e8b`) AND 1st-person (`0x470dc3c`) |
+| **Active Hook Site** | **`0x04b97483`** | 13B: `c5 f8 10 43 30 c5 f8 59 03 c5 f8 11 03` (`vmovups xmm0, [rbx+0x30]; vmulps xmm0, xmm0, [rbx]; vmovups [rbx], xmm0`) |
+| Hook Return Target | `0x04b97490` | Reads `[rbx+0x3c0] > eps` to set `m_LastLookAroundInputTime` (`[rbx+0x90]`) & `m_IsLookAroundInputActive` (`[rbx+0x94]`) |
+| `camLookAroundHelper` Epilogue | `0x04b97525` | End of `0x4b96dc0` (skips clearing `[rbx+0x94]`) |
+| Look-Around Reader | `0x04b93806` | Copies `camLookAroundHelper` `+0xaf4` / `+0xe20` into `camGameplayDirector` `+0x274` / `+0x270` |
+| Follow-Cam / Auto-Align Helper | `0x04bd4bf4` | Calls `0x470e4a0` -> `0x472e900` (separate high-speed vehicle auto-centering path) |
+
+### Timers, Math & Input (`CPad` / `scePad`)
 | Symbol / Role | RVA | Notes |
 | --- | --- | --- |
-| `g_camGameplayDirector` | `0x0adb8a30` | `active_cam = *(dir + 0x230)` (`vt = 0xa2df1d8`), unified across hipfire, ADS, and vehicles |
-| `camLookAroundHelper::Update` | `0x04b96dc0` | Called by both 3rd-person/vehicle/ADS (`0x4bd3e8b`) and 1st-person (`0x470dc3c`) |
-| **Hook Site** | `0x04b97483` | 13 bytes: `c5 f8 10 43 30 c5 f8 59 03 c5 f8 11 03` (`vmovups xmm0, [rbx+0x30]; vmulps xmm0, xmm0, [rbx]; vmovups [rbx], xmm0`) |
-| Hook Return Target | `0x04b97490` | Immediately checks `[rbx+0x3c0] > eps` to set `m_LastLookAroundInputTime` (`[rbx+0x90]`) & `m_IsLookAroundInputActive` (`[rbx+0x94]`) |
-| **Code Cave** | `0x08f6a000` | 4 KiB zeroed `.text` padding (`178` bytes used); disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`) |
-| **Shared `.bss` State** | `0x0e7c2100` | `RawAimState` (`48` bytes, 0 xrefs in `.text`) |
-| `g_camTimeMs` (`uint32_t`) | `0x0e799610` | Frame timestamp used by `camLookAroundHelper` |
+| `g_camTimeMs` (`uint32_t`) | `0x0e799610` | Frame timestamp used by `camLookAroundHelper` (same value across blended cameras in 1 frame) |
+| `dt` (`float`) | `0x0e79961c` | Frame timestep (used by `COMP 1b4[1]` `0x4bd2610`) |
+| `g_gameTimeMs` (`uint32_t`) | `0x0e768850` | Game ms timer written to `[cam+0x1ca0]` |
+| `PI` / `-PI` / `2*PI` | `0x09c7d760` / `0x09c79e28` / `0x09c7c9a0` | Used in orbit angle wrapping |
+| `scePadReadState` PLT / GOT | `0x08f67390` / `0x0a3ea780` | Called at `0x06f52802` and `0x084123fd` (`CPad::Update`) |
+| `CPad` Array / Active Ptrs | `0x0e064d68` / `0x0e064d48` | Base globals for controller input state |
+
+### Free Memory Used (Zero Conflicts)
+* **Code Cave:** `0x08f6a000 .. 0x08f6b000` (4 KiB all-zero `.text` padding; 178 bytes used). Completely disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`).
+* **Shared `.bss` State:** `0x0e7c2100` (`RawAimState`, 48 bytes, verified 0 RIP-relative xrefs in `.text`).
 
 ---
 
-## 2. Camera & Hook Contract (`0x4b97483 -> 0x4b97490`)
+## 3. Hook Architecture, `RawAimState` & Cave Assembly
 
-* At `0x4b97483`, `rbx` points to the `camLookAroundHelper` instance:
-  * `[rbx + 0x00]` (`float`): frame heading delta in radians (`+` turns left, `-` turns right).
-  * `[rbx + 0x04]` (`float`): frame pitch delta in radians (`+` looks up, `-` looks down).
-  * `[rbx + 0x3c0]` (`float`): stick magnitude (`> 0` triggers `m_LastLookAroundInputTime` at `[rbx+0x90]` and `m_IsLookAroundInputActive` at `[rbx+0x94]`, suppressing walking & vehicle auto-centering natively).
-* Multi-camera blend handling:
-  * During hipfire ↔ ADS transitions (~0.5 s), the engine updates both the outgoing and incoming camera objects in the same frame (same `g_camTimeMs`).
-  * The cave caches `frame_dyaw`/`frame_dpitch` keyed by `last_time == g_camTimeMs` so all cameras updated in the same frame receive the exact same mouse delta.
-
----
-
-## 3. `RawAimState` Layout (`0x0e7c2100`)
-
+### `RawAimState` (`0x0e7c2100`)
 ```c
 typedef struct {
     uint32_t magic;        /* +0x00: 0x52415736 ('RAW6') */
-    uint32_t enabled;      /* +0x04: 1 = apply deltas, 0 = sync only */
+    uint32_t enabled;      /* +0x04: 1 = active, 0 = sync only */
     float    total_yaw;    /* +0x08: producer cumulative rad */
     float    total_pitch;  /* +0x0c: producer cumulative rad */
     float    last_yaw;     /* +0x10: consumer last applied */
@@ -42,33 +71,133 @@ typedef struct {
     uint32_t reset_req;    /* +0x1c: producer increments to resync without delta */
     uint32_t last_reset;   /* +0x20: consumer ack */
     uint32_t last_time;    /* +0x24: g_camTimeMs of last delta sample */
-    float    frame_dyaw;   /* +0x28: cached frame delta yaw */
-    float    frame_dpitch; /* +0x2c: cached frame delta pitch */
+    float    frame_dyaw;   /* +0x28: cached frame delta yaw (shared across blend cams) */
+    float    frame_dpitch; /* +0x2c: cached frame delta pitch (shared across blend cams) */
 } RawAimState;
+```
+
+### Register Contract at `0x04b97483 -> 0x04b97490`
+* `rbx` points to the `camLookAroundHelper` instance:
+  * `[rbx + 0x00]` (`float`): frame heading delta in radians (`+` left, `-` right).
+  * `[rbx + 0x04]` (`float`): frame pitch delta in radians (`+` up, `-` down).
+  * `[rbx + 0x3c0]` (`float`): stick magnitude (`1.0f` when mouse moved so `[rbx+0x90]` & `[rbx+0x94]` update natively).
+* Multi-camera blend handling: during hipfire ↔ ADS (~0.5 s), both cameras update in the same frame (`g_camTimeMs`). Caching `frame_dyaw`/`frame_dpitch` keyed by `last_time == g_camTimeMs` ensures every camera updated in that frame receives the exact same delta.
+
+### Cave Assembly (`0x08f6a000`, 178 bytes)
+```asm
+.intel_syntax noprefix
+.global _start
+.text
+_start:
+    vmovups xmm0, XMMWORD PTR [rbx + 0x30]
+    vmulps  xmm0, xmm0, XMMWORD PTR [rbx]
+    vmovups XMMWORD PTR [rbx], xmm0
+
+    push rax
+    lea rax, [rip + g_rawaim_state]
+    inc dword ptr [rax + 0x18]
+
+    cmp dword ptr [rax + 0x00], 0x52415736
+    jne .Ldone
+
+    cmp dword ptr [rax + 0x04], 0
+    je .Lsync_only
+
+    push rcx
+    mov ecx, dword ptr [rax + 0x1c]
+    cmp ecx, dword ptr [rax + 0x20]
+    je .Lcheck_frame
+    mov dword ptr [rax + 0x20], ecx
+    vmovq xmm0, qword ptr [rax + 0x08]
+    vmovq qword ptr [rax + 0x10], xmm0
+    vxorps xmm0, xmm0, xmm0
+    vmovq qword ptr [rax + 0x28], xmm0
+    pop rcx
+    jmp .Ldone
+
+.Lsync_only:
+    vmovq xmm0, qword ptr [rax + 0x08]
+    vmovq qword ptr [rax + 0x10], xmm0
+    vxorps xmm0, xmm0, xmm0
+    vmovq qword ptr [rax + 0x28], xmm0
+    jmp .Ldone
+
+.Lcheck_frame:
+    mov ecx, dword ptr [rip + g_camtime_ms]
+    cmp ecx, dword ptr [rax + 0x24]
+    je .Lreuse_frame
+    mov dword ptr [rax + 0x24], ecx
+    vmovq xmm0, qword ptr [rax + 0x08]
+    vmovq xmm1, qword ptr [rax + 0x10]
+    vsubps xmm2, xmm0, xmm1
+    vmovq qword ptr [rax + 0x10], xmm0
+    vmovq qword ptr [rax + 0x28], xmm2
+    jmp .Lapply
+
+.Lreuse_frame:
+    vmovq xmm2, qword ptr [rax + 0x28]
+
+.Lapply:
+    vmovups xmm0, XMMWORD PTR [rbx]
+    vaddps  xmm0, xmm0, xmm2
+    vmovups XMMWORD PTR [rbx], xmm0
+    vptest  xmm2, xmm2
+    jz      .Lpop_rcx_done
+    mov     dword ptr [rbx + 0x3c0], 0x3f800000
+
+.Lpop_rcx_done:
+    pop rcx
+.Ldone:
+    pop rax
+    jmp g_hook_ret
+```
+Assemble & verify in WSL:
+```bash
+as cave.s -o cave.o && ld -Ttext=0x8f6a000 --oformat=binary \
+  --defsym g_rawaim_state=0xe7c2100 --defsym g_camtime_ms=0xe799610 \
+  --defsym g_hook_ret=0x4b97490 cave.o -o cave.bin
+objdump -D -b binary -m i386:x86-64 -M intel --adjust-vma=0x8f6a000 cave.bin
 ```
 
 ---
 
-## 4. `PS5-KBM-Bridge` Integration
+## 4. `PS5-KBM-Bridge` Integration & Build Workflow
 
 * **`PS5-KBM-Bridge/src/kbm_gta6_rawaim.c` / `.h`:**
-  * Uses `proc_cr3` + direct-map `phys_rw` via `<ps5/kernel.h>` to read/write `eboot.bin` without `ptrace`.
-  * `gta6_rawaim_poll()` attaches when `g_rt.title == "PPSA38500"` and monitors `frame_hits` (`+0x18`) every 150 ms to detect live gameplay vs pause/menus.
-  * `gta6_rawaim_update_active()` enables raw aim iff attached, `hook_live`, `!pointer_mode`, `!mouse_dpad`, `!calib_active`, and `!l1_held` (`Tab` weapon wheel).
-  * `gta6_rawaim_feed()` runs directly on USB mouse HID reports (`on_report` in `kbm_bridge.c`) and updates `total_yaw`/`total_pitch` with a single 8-byte `phys_rw` write.
-  * `inject_thread` forces `pad.rightStick.x = 128; pad.rightStick.y = 128;` while raw aim is active.
-  * `gta6_rawaim_shutdown()` disables raw aim and restores the original 13 bytes at `0x4b97483` before exiting.
+  * Kernel/physical R/W via `proc_cr3` + direct-map `phys_rw` (`<ps5/kernel.h>`).
+  * `gta6_rawaim_poll()`: attaches to `PPSA38500`, monitors `frame_hits` (`+0x18`) every 150 ms (`hook_live` detects active gameplay vs pause/menus).
+  * `gta6_rawaim_update_active()`: enables raw aim iff attached, `hook_live`, `!pointer_mode`, `!mouse_dpad`, `!calib_active`, and `!l1_held` (`Tab` weapon wheel).
+  * `gta6_rawaim_feed()`: runs on USB mouse HID reports (`on_report` in `kbm_bridge.c`) and writes `{total_yaw, total_pitch}` in one 8-byte `phys_rw`.
+  * `inject_thread`: forces `pad.rightStick.x = 128; pad.rightStick.y = 128;` while raw aim is active.
+  * `gta6_rawaim_shutdown()`: disables raw aim and restores the original 13 bytes at `0x4b97483` on `F12` exit.
+* **Web UI (`PS5-KBM-Bridge/web/index.html`):** Branded `PS5 GTA VI Raw Aim · by soldsawn`, live `Raw Aim: Active (1:1) / Attached (paused/menu) / Waiting for GTA VI` badge & stat row, and slider bypass note on the `gta6` profile.
+
+### Build Command (WSL Ubuntu-24.04)
+Toolchain: `/opt/ps5-payload-sdk` (v0.50), `clang-21`, `lld-21`, `gcc`, `make`, `python3`, `git`, `unzip`.
+```bash
+cd PS5-KBM-Bridge
+PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk KBM_SKIP_LAUNCHER=1 bash build_wsl.sh
+cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
+```
+*(Runs all host tests `test_kbm`, `test_usbfs`, `test_http.py`, `test_patch.py`, clones/overlays `Ghostcontrol`, and builds `ps5-kbm-bridge.elf`.)*
+
+### Known Pitfalls (Do Not Repeat)
+1. **Line endings:** Keep Unix LF on `build_wsl.sh` (`sed -i 's/\r$//' build_wsl.sh`).
+2. **Git push:** `gh` auth lives on Windows — run `git push` from Windows, not inside WSL.
+3. **Dead leads:** `0x4c1a370` & `0x4c1f610` are inactive cameras (`hit=0`); `CPad+0x1d4/1d8` are calibration bounds, not live sticks.
+4. **SDK extraction:** Extract `ps5-payload-sdk.zip` with `unzip` (never Python `zipfile`) to preserve symlinks.
 
 ---
 
-## 5. Roadmap / TODO & Porting to Future GTA VI Patches
+## 5. Roadmap / TODO (Next Sessions)
 
-### Pending TODO
-* **Vehicle Follow-Cam Auto-Centering (`0x470e4a0`):** High-speed vehicle camera auto-centering is driven separately from `camLookAroundHelper::Update` inside `0x470e4a0` (called by `0x4bd4bf4`). Future work: disassemble `0x470e4a0` / `0x472e900` to add an optional vehicle free-look toggle.
-
-### Porting to Future Patches
-
-1. Unpack the new `eboot.bin` with `tools/unpack_fself.py`.
-2. Locate the `vmovups xmm0, [rbx+0x30]; vmulps xmm0, xmm0, [rbx]; vmovups [rbx], xmm0` pattern inside `camLookAroundHelper::Update` (byte pattern `c5 f8 10 43 30 c5 f8 59 03 c5 f8 11 03`).
-3. Verify `g_camTimeMs` (referenced right after the hook before `mov [rbx+0x90], eax`), a free `.text` cave, and a free `.bss` slot.
-4. Re-assemble the cave with the updated `--defsym` addresses and update `CAVE_BYTES` and RVAs in `kbm_gta6_rawaim.c`.
+1. **Vehicle Follow-Cam Auto-Center Suppression:**
+   * High-speed vehicle auto-centering is driven independently of `camLookAroundHelper::Update` inside `0x470e4a0` / `0x472e900` (called at `0x4bd4bf4`).
+   * Disassemble `0x470e4a0` & `0x472e900` (and vehicle camera component `0x4bd4752..0x4bd47c6`) to suppress high-speed auto-centering and expose an optional toggle in the Web UI.
+2. **Native PC-Style Keyboard Support (Level 2 Keyboard / `CControl`):**
+   * Currently keyboard inputs go through virtual DualSense (~16 digital buttons + 2 sticks).
+   * Trace from `CPad::Update` (`0x84123fd`) / `0x0e064d68` into RAGE `CControl` / input action mapping to allow direct PC-style actions beyond DualSense button limits (e.g., `1–9` direct weapon equip, single-key map/phone/radio shortcuts, and optionally PC key prompts).
+3. **Future GTA VI Patch Porting:**
+   * Unpack new `eboot.bin` with `tools/unpack_fself.py`.
+   * Search `.text` for `c5 f8 10 43 30 c5 f8 59 03 c5 f8 11 03` (`camLookAroundHelper::Update` hook site).
+   * Verify `g_camTimeMs`, free `.text` cave, and free `.bss` slot, re-assemble cave with `--defsym`, and update `CAVE_BYTES` + RVAs in `kbm_gta6_rawaim.c`.
