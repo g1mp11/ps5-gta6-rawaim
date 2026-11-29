@@ -1,0 +1,424 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * GTA VI (PPSA38500 v01.002.001) Level 2 Direct 1:1 Raw Mouse Aim.
+ */
+#include "kbm_gta6_rawaim.h"
+
+#include <math.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#include <sys/user.h>
+#include <unistd.h>
+#include <ps5/kernel.h>
+
+#if !KBM_DIAG_ONLY
+
+extern void ghostpad_status_log(const char *fmt, ...);
+#define RLOG(...) ghostpad_status_log("[GTA6-RAWAIM] " __VA_ARGS__)
+
+int sceKernelGetAppInfo(pid_t pid, void *info);
+
+#define GTA6_TITLE_ID     "PPSA38500"
+#define GTA6_HOOK_RVA     0x04b97483ull
+#define GTA6_CAVE_RVA     0x08f6a000ull
+#define GTA6_STATE_RVA    0x0e7c2100ull
+#define GTA6_MAGIC        0x52415736u /* 'RAW6' */
+#define GTA6_SENS_SCALE   0.00035
+
+typedef struct {
+    uint32_t magic;       /* +0x00: GTA6_MAGIC */
+    uint32_t enabled;     /* +0x04: 1 = apply deltas, 0 = sync only */
+    float    total_yaw;   /* +0x08: producer cumulative rad */
+    float    total_pitch; /* +0x0c: producer cumulative rad */
+    float    last_yaw;    /* +0x10: consumer last applied */
+    float    last_pitch;  /* +0x14: consumer last applied */
+    uint32_t frame_hits;  /* +0x18: consumer increments every call */
+    uint32_t reset_req;   /* +0x1c: producer increments to resync without delta */
+    uint32_t last_reset;  /* +0x20: consumer ack */
+    uint32_t last_time;   /* +0x24: g_camTimeMs (0xe799610) of last delta sample */
+    float    frame_dyaw;  /* +0x28: cached frame delta yaw (shared across blend cams) */
+    float    frame_dpitch;/* +0x2c: cached frame delta pitch (shared across blend cams) */
+} RawAimState;
+
+static const uint8_t ORIG_BYTES[13] = {
+    0xc5, 0xf8, 0x10, 0x43, 0x30,
+    0xc5, 0xf8, 0x59, 0x03,
+    0xc5, 0xf8, 0x11, 0x03
+};
+
+/* Assembled & verified at 0x8f6a000 -> state 0xe7c2100, camtime 0xe799610,
+ * ret 0x4b97490 (camLookAroundHelper::Update). */
+static const uint8_t CAVE_BYTES[178] = {
+    0xc5, 0xf8, 0x10, 0x43, 0x30, 0xc5, 0xf8, 0x59, 0x03, 0xc5, 0xf8, 0x11,
+    0x03, 0x50, 0x48, 0x8d, 0x05, 0xeb, 0x80, 0x85, 0x05, 0xff, 0x40, 0x18,
+    0x81, 0x38, 0x36, 0x57, 0x41, 0x52, 0x0f, 0x85, 0x88, 0x00, 0x00, 0x00,
+    0x83, 0x78, 0x04, 0x00, 0x74, 0x22, 0x51, 0x8b, 0x48, 0x1c, 0x3b, 0x48,
+    0x20, 0x74, 0x2e, 0x89, 0x48, 0x20, 0xc5, 0xfa, 0x7e, 0x40, 0x08, 0xc5,
+    0xf9, 0xd6, 0x40, 0x10, 0xc5, 0xf8, 0x57, 0xc0, 0xc5, 0xf9, 0xd6, 0x40,
+    0x28, 0x59, 0xeb, 0x60, 0xc5, 0xfa, 0x7e, 0x40, 0x08, 0xc5, 0xf9, 0xd6,
+    0x40, 0x10, 0xc5, 0xf8, 0x57, 0xc0, 0xc5, 0xf9, 0xd6, 0x40, 0x28, 0xeb,
+    0x4b, 0x8b, 0x0d, 0xa9, 0xf5, 0x82, 0x05, 0x3b, 0x48, 0x24, 0x74, 0x1d,
+    0x89, 0x48, 0x24, 0xc5, 0xfa, 0x7e, 0x40, 0x08, 0xc5, 0xfa, 0x7e, 0x48,
+    0x10, 0xc5, 0xf8, 0x5c, 0xd1, 0xc5, 0xf9, 0xd6, 0x40, 0x10, 0xc5, 0xf9,
+    0xd6, 0x50, 0x28, 0xeb, 0x05, 0xc5, 0xfa, 0x7e, 0x50, 0x28, 0xc5, 0xf8,
+    0x10, 0x03, 0xc5, 0xf8, 0x58, 0xc2, 0xc5, 0xf8, 0x11, 0x03, 0xc4, 0xe2,
+    0x79, 0x17, 0xd2, 0x74, 0x0a, 0xc7, 0x83, 0xc0, 0x03, 0x00, 0x00, 0x00,
+    0x00, 0x80, 0x3f, 0x59, 0x58, 0xe9, 0xde, 0xd3, 0xc2, 0xfb
+};
+
+static pthread_mutex_t g_raw_lock = PTHREAD_MUTEX_INITIALIZER;
+static pid_t    g_pid = -1;
+static uint64_t g_base = 0;
+static uint64_t g_dmap = 0;
+static uint64_t g_cr3  = 0;
+static int      g_attached = 0;
+static int      g_hook_live = 0;
+static int      g_active = 0;
+static uint64_t g_last_attach_ns = 0;
+static uint64_t g_last_hit_poll_ns = 0;
+static uint64_t g_last_hit_change_ns = 0;
+static uint32_t g_last_hits = 0;
+static uint32_t g_reset_seq = 0;
+static double   g_acc_yaw = 0.0;
+static double   g_acc_pitch = 0.0;
+
+static int title_of(pid_t pid, char out[16]) {
+    uint8_t info[0x100];
+    memset(info, 0, sizeof(info));
+    if (sceKernelGetAppInfo(pid, info)) return -1;
+    for (size_t i = 0; i + 9 <= sizeof(info); i++) {
+        size_t k;
+        for (k = 0; k < 9; k++) {
+            uint8_t c = info[i + k];
+            if (k < 4 ? (c < 'A' || c > 'Z') : (c < '0' || c > '9')) break;
+        }
+        if (k == 9) {
+            memcpy(out, info + i, 9);
+            out[9] = '\0';
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static pid_t find_gta(void) {
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0 };
+    size_t sz = 0;
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0) || !sz) return -1;
+    uint8_t *buf = malloc(sz);
+    if (!buf) return -1;
+    if (sysctl(mib, 4, buf, &sz, NULL, 0)) {
+        free(buf);
+        return -1;
+    }
+    pid_t found = -1;
+    char tid[16];
+    for (uint8_t *p = buf; p < buf + sz;) {
+        struct kinfo_proc *ki = (struct kinfo_proc *)p;
+        if (ki->ki_structsize <= 0) break;
+        p += ki->ki_structsize;
+        if (ki->ki_pid <= 0 || strncmp(ki->ki_comm, "eboot.bin", 9)) continue;
+        if (!title_of(ki->ki_pid, tid) && !strcmp(tid, GTA6_TITLE_ID)) {
+            found = ki->ki_pid;
+            break;
+        }
+    }
+    free(buf);
+    return found;
+}
+
+static uint64_t eboot_base(pid_t pid) {
+    uint32_t h = 0;
+    if (kernel_dynlib_handle(pid, "eboot.bin", &h)) return 0;
+    intptr_t b = kernel_dynlib_mapbase_addr(pid, h);
+    return b > 0 ? (uint64_t)b : 0;
+}
+
+static uint64_t proc_cr3(pid_t pid) {
+    intptr_t proc = kernel_get_proc(pid);
+    if (!proc || !KERNEL_OFFSET_VMSPACE_VM_PMAP) return 0;
+    uint64_t vms = (uint64_t)kernel_getlong(proc + KERNEL_OFFSET_PROC_P_VMSPACE);
+    uint64_t d[2];
+    if (!vms || kernel_copyout((intptr_t)(vms + KERNEL_OFFSET_VMSPACE_VM_PMAP + 32), d, sizeof(d)))
+        return 0;
+    g_dmap = d[0] - d[1];
+    return d[1];
+}
+
+static uint64_t v2p(uint64_t va, uint64_t *lim) {
+    uint64_t e = g_cr3 & 0x000ffffffffff000ull;
+    for (int sh = 39; sh >= 12; sh -= 9) {
+        e = (uint64_t)kernel_getlong((intptr_t)(g_dmap + e + ((va >> sh) & 0x1ff) * 8));
+        if (!(e & 1)) return (uint64_t)-1;
+        if ((e & 0x80) || sh == 12) {
+            e &= (1ull << 52) - (1ull << sh);
+            e |= va & ((1ull << sh) - 1);
+            if (lim) *lim = (e | ((1ull << sh) - 1)) + 1;
+            return e;
+        }
+        e &= 0x000ffffffffff000ull;
+    }
+    return (uint64_t)-1;
+}
+
+static int phys_rw(uint64_t va, void *buf, size_t len, int wr) {
+    uint8_t *p = buf;
+    while (len) {
+        uint64_t lim = 0, pa = v2p(va, &lim);
+        if (pa == (uint64_t)-1) return -1;
+        size_t c = (size_t)(lim - pa);
+        if (c > len) c = len;
+        int r = wr ? kernel_copyin(p, (intptr_t)(g_dmap + pa), c)
+                   : kernel_copyout((intptr_t)(g_dmap + pa), p, c);
+        if (r) return -1;
+        va += c;
+        p += c;
+        len -= c;
+    }
+    return 0;
+}
+
+static void build_patch_bytes(uint8_t out[13]) {
+    int32_t rel = (int32_t)((int64_t)GTA6_CAVE_RVA - ((int64_t)GTA6_HOOK_RVA + 5));
+    out[0] = 0xe9;
+    memcpy(out + 1, &rel, 4);
+    memset(out + 5, 0x90, 8);
+}
+
+static void detach_locked(void) {
+    g_attached = 0;
+    g_hook_live = 0;
+    g_active = 0;
+    g_pid = -1;
+    g_base = 0;
+    g_cr3 = 0;
+}
+
+static void set_enabled_locked(uint32_t en) {
+    if (!g_attached) return;
+    if (phys_rw(g_base + GTA6_STATE_RVA + 0x04, &en, sizeof(en), 1) != 0)
+        detach_locked();
+}
+
+static void bump_reset_locked(void) {
+    if (!g_attached) return;
+    g_reset_seq++;
+    if (phys_rw(g_base + GTA6_STATE_RVA + 0x1c, &g_reset_seq, sizeof(g_reset_seq), 1) != 0)
+        detach_locked();
+}
+
+static void try_attach_locked(uint64_t now_ns) {
+    pid_t pid = find_gta();
+    if (pid <= 0) return;
+
+    uint64_t base = eboot_base(pid);
+    if (!base) return;
+
+    uint64_t cr3 = proc_cr3(pid);
+    if (!cr3) return;
+
+    g_pid = pid;
+    g_base = base;
+    g_cr3 = cr3;
+
+    uint8_t cur[13], expected_patch[13];
+    if (phys_rw(base + GTA6_HOOK_RVA, cur, sizeof(cur), 0) != 0) {
+        detach_locked();
+        return;
+    }
+    build_patch_bytes(expected_patch);
+
+    int already_patched = (memcmp(cur, expected_patch, sizeof(cur)) == 0);
+    if (!already_patched && memcmp(cur, ORIG_BYTES, sizeof(cur)) != 0) {
+        RLOG("Hook signature mismatch at 0x%llx (wrong GTA6 version?)\n",
+             (unsigned long long)(base + GTA6_HOOK_RVA));
+        detach_locked();
+        return;
+    }
+
+    if (already_patched) {
+        uint32_t magic = 0;
+        if (phys_rw(base + GTA6_STATE_RVA, &magic, sizeof(magic), 0) != 0 || magic != GTA6_MAGIC) {
+            RLOG("Hook already patched but magic=0x%x mismatch\n", magic);
+            detach_locked();
+            return;
+        }
+    }
+
+    RawAimState st;
+    memset(&st, 0, sizeof(st));
+    st.magic = GTA6_MAGIC;
+    st.enabled = 0;
+    st.reset_req = 1;
+    g_reset_seq = 1;
+    g_acc_yaw = 0.0;
+    g_acc_pitch = 0.0;
+
+    if (phys_rw(base + GTA6_CAVE_RVA, (void *)CAVE_BYTES, sizeof(CAVE_BYTES), 1) != 0 ||
+        phys_rw(base + GTA6_STATE_RVA, &st, sizeof(st), 1) != 0) {
+        RLOG("Failed writing cave/state\n");
+        detach_locked();
+        return;
+    }
+
+    if (!already_patched &&
+        phys_rw(base + GTA6_HOOK_RVA, expected_patch, sizeof(expected_patch), 1) != 0) {
+        RLOG("Failed patching hook site\n");
+        detach_locked();
+        return;
+    }
+
+    g_attached = 1;
+    g_hook_live = 0;
+    g_active = 0;
+    g_last_hits = 0;
+    g_last_hit_poll_ns = now_ns;
+    g_last_hit_change_ns = 0;
+    RLOG("Attached pid=%d base=0x%llx cr3=0x%llx (reattach=%d)\n",
+         (int)pid, (unsigned long long)base, (unsigned long long)cr3, already_patched);
+}
+
+#endif /* !KBM_DIAG_ONLY */
+
+void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
+#if KBM_DIAG_ONLY
+    (void)now_ns;
+    (void)is_gta6_title;
+    return;
+#else
+    pthread_mutex_lock(&g_raw_lock);
+    if (!is_gta6_title) {
+        if (g_attached && g_active) {
+            g_active = 0;
+            set_enabled_locked(0);
+        }
+        g_hook_live = 0;
+        pthread_mutex_unlock(&g_raw_lock);
+        return;
+    }
+
+    if (!g_attached) {
+        if (now_ns - g_last_attach_ns >= 2000000000ull) {
+            g_last_attach_ns = now_ns;
+            try_attach_locked(now_ns);
+        }
+        pthread_mutex_unlock(&g_raw_lock);
+        return;
+    }
+
+    if (now_ns - g_last_hit_poll_ns >= 150000000ull) {
+        g_last_hit_poll_ns = now_ns;
+        uint32_t hits = 0;
+        if (phys_rw(g_base + GTA6_STATE_RVA + 0x18, &hits, sizeof(hits), 0) != 0) {
+            RLOG("Lost GTA6 process, detaching\n");
+            detach_locked();
+            pthread_mutex_unlock(&g_raw_lock);
+            return;
+        }
+        if (hits != g_last_hits) {
+            g_last_hits = hits;
+            g_last_hit_change_ns = now_ns;
+        }
+        g_hook_live = (g_last_hit_change_ns != 0) &&
+                      ((now_ns - g_last_hit_change_ns) < 350000000ull);
+    }
+    pthread_mutex_unlock(&g_raw_lock);
+#endif
+}
+
+int gta6_rawaim_update_active(int is_gta6_title, int pointer_mode,
+                              int mouse_dpad, int calib_active,
+                              int l1_held) {
+#if KBM_DIAG_ONLY
+    (void)is_gta6_title; (void)pointer_mode; (void)mouse_dpad;
+    (void)calib_active; (void)l1_held;
+    return 0;
+#else
+    pthread_mutex_lock(&g_raw_lock);
+    int want = g_attached && g_hook_live && is_gta6_title &&
+               !pointer_mode && !mouse_dpad && !calib_active && !l1_held;
+    if (want != g_active) {
+        g_active = want;
+        if (want) bump_reset_locked();
+        set_enabled_locked(want ? 1u : 0u);
+    }
+    int res = g_active;
+    pthread_mutex_unlock(&g_raw_lock);
+    return res;
+#endif
+}
+
+int gta6_rawaim_status(void) {
+#if KBM_DIAG_ONLY
+    return 0;
+#else
+    pthread_mutex_lock(&g_raw_lock);
+    int st = !g_attached ? 0 : (g_active ? 2 : 1);
+    pthread_mutex_unlock(&g_raw_lock);
+    return st;
+#endif
+}
+
+void gta6_rawaim_feed(int dx, int dy, int sens, int yratio,
+                      int ads_pct, int invert_y, int l2_held) {
+#if KBM_DIAG_ONLY
+    (void)dx; (void)dy; (void)sens; (void)yratio;
+    (void)ads_pct; (void)invert_y; (void)l2_held;
+    return;
+#else
+    pthread_mutex_lock(&g_raw_lock);
+    if (!g_attached || !g_active) {
+        pthread_mutex_unlock(&g_raw_lock);
+        return;
+    }
+
+    if (dx == 0 && dy == 0) {
+        if (fabs(g_acc_yaw) > 1000.0 || fabs(g_acc_pitch) > 1000.0) {
+            float zero[2] = { 0.0f, 0.0f };
+            g_acc_yaw = 0.0;
+            g_acc_pitch = 0.0;
+            bump_reset_locked();
+            if (g_attached)
+                phys_rw(g_base + GTA6_STATE_RVA + 0x08, zero, sizeof(zero), 1);
+        }
+        pthread_mutex_unlock(&g_raw_lock);
+        return;
+    }
+
+    if (sens < 1) sens = 1;
+    if (sens > 50) sens = 50;
+    if (yratio < 25) yratio = 25;
+    if (yratio > 400) yratio = 400;
+    if (ads_pct < 25) ads_pct = 25;
+    if (ads_pct > 400) ads_pct = 400;
+
+    double rad_x = GTA6_SENS_SCALE * (double)sens * (l2_held ? ((double)ads_pct / 100.0) : 1.0);
+    double rad_y = rad_x * ((double)yratio / 100.0);
+
+    g_acc_yaw   -= (double)dx * rad_x;
+    g_acc_pitch += (double)(invert_y ? dy : -dy) * rad_y;
+
+    float pair[2] = { (float)g_acc_yaw, (float)g_acc_pitch };
+    if (phys_rw(g_base + GTA6_STATE_RVA + 0x08, pair, sizeof(pair), 1) != 0)
+        detach_locked();
+    pthread_mutex_unlock(&g_raw_lock);
+#endif
+}
+
+void gta6_rawaim_shutdown(void) {
+#if !KBM_DIAG_ONLY
+    pthread_mutex_lock(&g_raw_lock);
+    if (g_attached) {
+        uint32_t en = 0;
+        phys_rw(g_base + GTA6_STATE_RVA + 0x04, &en, sizeof(en), 1);
+        usleep(25000);
+        phys_rw(g_base + GTA6_HOOK_RVA, (void *)ORIG_BYTES, sizeof(ORIG_BYTES), 1);
+        RLOG("Hook restored cleanly on shutdown\n");
+        detach_locked();
+    }
+    pthread_mutex_unlock(&g_raw_lock);
+#endif
+}

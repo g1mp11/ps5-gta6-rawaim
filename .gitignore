@@ -1,0 +1,11 @@
+work/
+*.elf
+*.bin
+*.o
+PS5-KBM-Bridge/Ghostcontrol-PS5-USB-Controller-Patcher/
+PS5-KBM-Bridge/out/
+PS5-KBM-Bridge/tests/test_kbm
+PS5-KBM-Bridge/tests/test_usbfs
+PS5-KBM-Bridge/tests/host_server
+PS5-KBM-Bridge/tests/config_test.json
+PS5-KBM-Bridge/tests/host_config.ini

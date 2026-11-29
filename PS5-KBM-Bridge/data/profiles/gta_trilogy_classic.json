@@ -1,0 +1,453 @@
+{
+ "id": "gta_trilogy_classic",
+ "name": "GTA Trilogy DE (esquema Clásico)",
+ "template": "tps",
+ "native_kbm_ps5": false,
+ "native_kbm_note": "The PS5 version only accepts a keyboard in menus/text (tcrf.net); gameplay needs a controller.",
+ "ads_pct": 100,
+ "confidence": "medium",
+ "notes": "One profile for GTA III, Vice City and San Andreas DE. PC keys: Definitive Edition PC defaults (magicgameworld GTA III DE list: Shift sprint, Space jump, Ctrl stealth, Tab weapon/radio wheel, W/S drive, Space handbrake, Q/E look, H horn, R sub-mission, Z look behind). SA-only keys (T gang follow, Y/N answers, Ctrl nitro) are not in that list. Two layers: F switches on foot / vehicle, B fixes it. Modes: on foot, car, bicycle, aircraft. F switches on foot <-> car; B cycles foot -> car -> bike -> aircraft. Bicycle/aircraft PC keys are the original PC defaults (gtabase).",
+ "tips": {
+  "es": "Este perfil es para el esquema de control Clásico del juego (Opciones → Controles → Esquema de control: Clásico). Con el esquema Moderno usá el perfil automático.",
+  "en": "This profile is for the game's Classic control scheme (Options → Controls → Control scheme: Classic). With the Modern scheme use the automatic profile."
+ },
+ "sources": [
+  "https://www.magicgameworld.com/gta-3-definitive-edition-controls-guide-pc-xbox/",
+  "https://gamerguides.com/grand-theft-auto-san-andreas-the-definitive-edition/guide/game-basics/introduction/ps4-ps5-controls",
+  "https://www.gtabase.com/gta-san-andreas/guides/gta-san-andreas-controls-for-pc-xbox-ps4-definitive-edition?lang=en",
+  "https://tcrf.net/Grand_Theft_Auto:_San_Andreas_-_The_Definitive_Edition"
+ ],
+ "actions": [
+  {
+   "id": "enter_exit",
+   "label": "Subir / bajar del vehículo",
+   "ps5": "TRIANGLE+MODE_TOGGLE",
+   "pc": [
+    "F",
+    "ENTER"
+   ],
+   "layer": "both"
+  },
+  {
+   "id": "mode",
+   "label": "Cambiar modo: a pie → auto → bici → aire",
+   "ps5": "MODE_CYCLE",
+   "pc": [
+    "B",
+    ""
+   ],
+   "layer": "both"
+  },
+  {
+   "id": "pause",
+   "label": "Pausa",
+   "ps5": "OPTIONS",
+   "pc": [
+    "ESC",
+    "P"
+   ],
+   "layer": "both"
+  },
+  {
+   "id": "camera",
+   "label": "Cambiar cámara",
+   "ps5": "TOUCHPAD",
+   "pc": [
+    "V",
+    ""
+   ],
+   "layer": "both"
+  },
+  {
+   "id": "look_back",
+   "label": "Mirar atrás",
+   "ps5": "R3",
+   "pc": [
+    "Z",
+    "MOUSE3"
+   ],
+   "layer": "both"
+  },
+  {
+   "id": "sprint",
+   "label": "Correr (mantener) / esprintar",
+   "ps5": "CROSS",
+   "pc": [
+    "LSHIFT",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "jump",
+   "label": "Saltar / Trepar",
+   "ps5": "SQUARE",
+   "pc": [
+    "SPACE",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "crouch",
+   "label": "Agacharse / Sigilo",
+   "ps5": "L3",
+   "pc": [
+    "LCTRL",
+    "C"
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "attack",
+   "label": "Atacar / Disparar",
+   "ps5": "CIRCLE",
+   "pc": [
+    "MOUSE1",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "aim",
+   "label": "Apuntar",
+   "ps5": "R1",
+   "pc": [
+    "MOUSE2",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "wheel",
+   "label": "Rueda de armas (mantener)",
+   "ps5": "L2",
+   "pc": [
+    "TAB",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "next_weapon",
+   "label": "Arma siguiente",
+   "ps5": "R2",
+   "pc": [
+    "WHEEL_DOWN",
+    "WHEEL_UP"
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "swap_phone",
+   "label": "Cambiar arma / teléfono / centrar cámara",
+   "ps5": "L1",
+   "pc": [
+    "Q",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "map_zoom",
+   "label": "Zoom del mapa / pandilla: quedarse",
+   "ps5": "DPAD_DOWN",
+   "pc": [
+    "G",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "gang_follow",
+   "label": "Pandilla: seguirme",
+   "ps5": "DPAD_UP",
+   "pc": [
+    "T",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "yes",
+   "label": "Respuesta positiva",
+   "ps5": "DPAD_RIGHT",
+   "pc": [
+    "Y",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "no_stats",
+   "label": "Respuesta negativa / estadísticas (mantener)",
+   "ps5": "DPAD_LEFT",
+   "pc": [
+    "N",
+    ""
+   ],
+   "layer": "foot"
+  },
+  {
+   "id": "accelerate",
+   "label": "Acelerar",
+   "ps5": "CROSS",
+   "pc": [
+    "W",
+    "UP"
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "brake",
+   "label": "Frenar / Reversa",
+   "ps5": "SQUARE",
+   "pc": [
+    "S",
+    "DOWN"
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "handbrake",
+   "label": "Freno de mano",
+   "ps5": "R1",
+   "pc": [
+    "SPACE",
+    ""
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "car_fire",
+   "label": "Disparar desde el vehículo",
+   "ps5": "CIRCLE",
+   "pc": [
+    "MOUSE1",
+    ""
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "nitro",
+   "label": "Nitro",
+   "ps5": "CIRCLE",
+   "pc": [
+    "LCTRL",
+    ""
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "look_left",
+   "label": "Mirar a la izquierda",
+   "ps5": "L2",
+   "pc": [
+    "Q",
+    ""
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "look_right",
+   "label": "Mirar a la derecha",
+   "ps5": "R2",
+   "pc": [
+    "E",
+    ""
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "horn",
+   "label": "Bocina / sirena",
+   "ps5": "L3",
+   "pc": [
+    "H",
+    ""
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "radio",
+   "label": "Radio (mantener: rueda de radios)",
+   "ps5": "DPAD_UP",
+   "pc": [
+    "TAB",
+    "WHEEL_DOWN"
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "radio_prev",
+   "label": "Radio",
+   "ps5": "DPAD_DOWN",
+   "pc": [
+    "WHEEL_UP",
+    ""
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "submission",
+   "label": "Misión secundaria del vehículo",
+   "ps5": "R3",
+   "pc": [
+    "R",
+    "2"
+   ],
+   "layer": "vehicle"
+  },
+  {
+   "id": "bike_pedal",
+   "label": "Pedalear (mantener) / más rápido (tocar)",
+   "ps5": "CROSS",
+   "pc": [
+    "W",
+    "UP"
+   ],
+   "layer": "bike"
+  },
+  {
+   "id": "bike_brake",
+   "label": "Frenar",
+   "ps5": "SQUARE",
+   "pc": [
+    "S",
+    "DOWN"
+   ],
+   "layer": "bike"
+  },
+  {
+   "id": "bike_handbrake",
+   "label": "Freno de mano",
+   "ps5": "R1",
+   "pc": [
+    "SPACE",
+    ""
+   ],
+   "layer": "bike"
+  },
+  {
+   "id": "bike_hop",
+   "label": "Salto / bunny hop (mantener: más alto)",
+   "ps5": "L1",
+   "pc": [
+    "LSHIFT",
+    ""
+   ],
+   "layer": "bike"
+  },
+  {
+   "id": "bike_fire",
+   "label": "Disparar desde la bici",
+   "ps5": "CIRCLE",
+   "pc": [
+    "MOUSE1",
+    ""
+   ],
+   "layer": "bike"
+  },
+  {
+   "id": "bike_bell",
+   "label": "Timbre",
+   "ps5": "L3",
+   "pc": [
+    "H",
+    ""
+   ],
+   "layer": "bike"
+  },
+  {
+   "id": "air_up",
+   "label": "Acelerar / subir",
+   "ps5": "CROSS",
+   "pc": [
+    "W",
+    ""
+   ],
+   "layer": "air"
+  },
+  {
+   "id": "air_down",
+   "label": "Frenar / bajar",
+   "ps5": "SQUARE",
+   "pc": [
+    "S",
+    ""
+   ],
+   "layer": "air"
+  },
+  {
+   "id": "air_yaw_l",
+   "label": "Timón a la izquierda",
+   "ps5": "L2",
+   "pc": [
+    "Q",
+    ""
+   ],
+   "layer": "air"
+  },
+  {
+   "id": "air_yaw_r",
+   "label": "Timón a la derecha",
+   "ps5": "R2",
+   "pc": [
+    "E",
+    ""
+   ],
+   "layer": "air"
+  },
+  {
+   "id": "air_fire",
+   "label": "Arma principal",
+   "ps5": "R1",
+   "pc": [
+    "MOUSE1",
+    ""
+   ],
+   "layer": "air"
+  },
+  {
+   "id": "air_fire2",
+   "label": "Arma secundaria",
+   "ps5": "CIRCLE",
+   "pc": [
+    "LCTRL",
+    ""
+   ],
+   "layer": "air"
+  },
+  {
+   "id": "air_gear",
+   "label": "Tren de aterrizaje",
+   "ps5": "L3",
+   "pc": [
+    "CAPSLOCK",
+    ""
+   ],
+   "layer": "air"
+  },
+  {
+   "id": "air_hover",
+   "label": "Vuelo estacionario / misión secundaria",
+   "ps5": "R3",
+   "pc": [
+    "H",
+    "2"
+   ],
+   "layer": "air"
+  },
+  {
+   "id": "air_radio",
+   "label": "Radio (mantener: rueda de radios)",
+   "ps5": "DPAD_UP",
+   "pc": [
+    "TAB",
+    "WHEEL_DOWN"
+   ],
+   "layer": "air"
+  }
+ ],
+ "manual": true
+}
