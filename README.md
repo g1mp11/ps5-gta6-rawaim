@@ -1,10 +1,10 @@
-# PS5 GTA VI Direct 1:1 Raw Mouse Aim (`PPSA38500`)
+# PS5 GTA VI — PC-Like Mouse & Keyboard Support (`PPSA38500`)
 
 **By [`soldsawn`](https://github.com/soldsawn)** · Built on [`PS5-KBM-Bridge`](https://github.com/coru182/PS5-KBM-Bridge)
 
-True PC-like **Level 2 Direct 1:1 Raw Mouse Aim** for **Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)** on jailbroken PS5.
+Play **Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)** on jailbroken PS5 with **true 1:1 raw mouse aim** (no right-stick emulation), full keyboard controls, and automatic on-foot / vehicle / menu switching.
 
-Instead of emulating a right analog stick (which suffers from Rockstar's deadzone, acceleration ramp-up, and turn-speed cap), this payload injects USB mouse deltas directly in radians into GTA VI's live camera orbit orientation update while keeping all keyboard, vehicle, and weapon controls on the virtual DualSense.
+Instead of emulating a right analog stick (which suffers from Rockstar's deadzone, acceleration ramp-up, and turn-speed cap), this payload injects USB mouse deltas directly in radians into GTA VI's live camera update while automatically switching keyboard layers between on-foot, vehicle, and menu/map modes.
 
 ---
 
