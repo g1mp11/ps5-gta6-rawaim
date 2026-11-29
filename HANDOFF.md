@@ -49,6 +49,10 @@ Unpacked from decrypted fSELF `eboot.bin` using `tools/unpack_fself.py` into `<r
 | `PI` / `-PI` / `2*PI` | `0x09c7d760` / `0x09c79e28` / `0x09c7c9a0` | Used in orbit angle wrapping |
 | `scePadReadState` PLT / GOT | `0x08f67390` / `0x0a3ea780` | Called at `0x06f52802` and `0x084123fd` (`CPad::Update`) |
 | `CPad` Array / Active Ptrs | `0x0e064d68` / `0x0e064d48` | Base globals for controller input state |
+| `g_camGameplayDirector+0x0c1c` | `0x00000c1c` | `uint8_t` in-vehicle flag (`0` = on foot, `1` = in vehicle; `dir+0x0298` = `CVehicle*`) |
+| `ioKeyboardMouse` Staging / Keys | `0x0e063308` / `0x0e063108` | Engine-level `VK_*` buffer (`0x0e063540`, `slot[0]` in `g_Devices`); unused by PS5 `.meta` control maps |
+| `InputStateTable` (SwissTable) | `0x0d7b3390` | Live table contains 30 DualSense-only entries (`0x3000..0x3013`, `0x4000..0x4009`) |
+| `PROMPT_SRC1` / `PROMPT_SRC2` | `0x0d7b6674` / `0x0d7b6678` | Active prompt source (`0x00300f01` / `0x00301301`, `dev_idx=1`); PS5 UI has no PC icon atlas |
 
 ### Free Memory Used (Zero Conflicts)
 * **Code Cave:** `0x08f6a000 .. 0x08f6b000` (4 KiB all-zero `.text` padding; 178 bytes used). Completely disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`).
@@ -165,12 +169,13 @@ objdump -D -b binary -m i386:x86-64 -M intel --adjust-vma=0x8f6a000 cave.bin
 
 * **`PS5-KBM-Bridge/src/kbm_gta6_rawaim.c` / `.h`:**
   * Kernel/physical R/W via `proc_cr3` + direct-map `phys_rw` (`<ps5/kernel.h>`).
-  * `gta6_rawaim_poll()`: attaches to `PPSA38500`, monitors `frame_hits` (`+0x18`) every 150 ms (`hook_live` detects active gameplay vs pause/menus).
+  * `gta6_rawaim_poll()`: attaches to `PPSA38500`, monitors `frame_hits` (`+0x18`) every 150 ms (`hook_live` detects active gameplay vs pause/menus), and reads `g_camGameplayDirector+0x0c1c` (`in_vehicle`).
+  * `gta6_rawaim_auto_state()`: exposes `{in_vehicle, in_menu}` to `inject_thread`, which automatically switches `KbmEngine` between On-Foot, Vehicle (preserving `B` bike/air selection), and Menu/Map (`WASD` = Left Stick) while gating manual `F` mode-toggle (`KbmEngine.auto_layer`) to prevent desyncs.
   * `gta6_rawaim_update_active()`: enables raw aim iff attached, `hook_live`, `!pointer_mode`, `!mouse_dpad`, `!calib_active`, and `!l1_held` (`Tab` weapon wheel).
   * `gta6_rawaim_feed()`: runs on USB mouse HID reports (`on_report` in `kbm_bridge.c`) and writes `{total_yaw, total_pitch}` in one 8-byte `phys_rw`.
   * `inject_thread`: forces `pad.rightStick.x = 128; pad.rightStick.y = 128;` while raw aim is active.
   * `gta6_rawaim_shutdown()`: disables raw aim and restores the original 13 bytes at `0x4b97483` on `F12` exit.
-* **Web UI (`PS5-KBM-Bridge/web/index.html`):** Branded `PS5 GTA VI Raw Aim · by soldsawn`, live `Raw Aim: Active (1:1) / Attached (paused/menu) / Waiting for GTA VI` badge & stat row, and slider bypass note on the `gta6` profile.
+* **Web UI (`PS5-KBM-Bridge/web/index.html`):** Branded `PS5 GTA VI Raw Aim · by soldsawn`, live `Raw Aim: Active (1:1) / Attached (paused/menu) / Waiting for GTA VI` badge & stat row, slider bypass + Auto-Layer note on the `gta6` profile, and a dynamic **PS5 Icon → Keyboard Reference** card updated for the active mode/bindings.
 
 ### Build Command (WSL Ubuntu-24.04)
 Toolchain: `/opt/ps5-payload-sdk` (v0.50), `clang-21`, `lld-21`, `gcc`, `make`, `python3`, `git`, `unzip`.
@@ -189,15 +194,21 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 
 ---
 
-## 5. Roadmap / TODO (Next Sessions)
+## 5. Current Session Status & Roadmap / TODO (Next Sessions)
 
-1. **Vehicle Follow-Cam Auto-Center Suppression:**
-   * High-speed vehicle auto-centering is driven independently of `camLookAroundHelper::Update` inside `0x470e4a0` / `0x472e900` (called at `0x4bd4bf4`).
-   * Disassemble `0x470e4a0` & `0x472e900` (and vehicle camera component `0x4bd4752..0x4bd47c6`) to suppress high-speed auto-centering and expose an optional toggle in the Web UI.
-2. **Native PC-Style Keyboard Support (Level 2 Keyboard / `CControl`):**
-   * Currently keyboard inputs go through virtual DualSense (~16 digital buttons + 2 sticks).
-   * Trace from `CPad::Update` (`0x84123fd`) / `0x0e064d68` into RAGE `CControl` / input action mapping to allow direct PC-style actions beyond DualSense button limits (e.g., `1–9` direct weapon equip, single-key map/phone/radio shortcuts, and optionally PC key prompts).
+### Released in `v1.1.0`
+* **Live-Memory Auto-Layer (`kbm_gta6_rawaim.c`, `kbm_engine.c/.h`, `kbm_bridge.c`):**
+  * Automatically switches between On-Foot (`0`), Vehicle (`1`, preserving manual `B` bike/aircraft choice), and Map/Pause Menu (`WASD = Left Stick` via `!hook_live`) using `g_camGameplayDirector+0x0c1c`. Manual `F` mode-toggle is gated via `KbmEngine.auto_layer` to prevent desyncs.
+* **Dynamic PS5 Icon → Keyboard Reference Card (`web/index.html`):**
+  * Shows live on-screen DualSense icon → keyboard key mappings for the active mode/bindings on `http://<PS5>:8099`.
+* **Live PS5 Probes (`probe/probe_kbm.c`, `probe_kbm2.c`, `probe_kbm3.c`, `probe_veh.c`):**
+  * Verified `ioKeyboardMouse` (`0x0e063540`) is live at engine level but PS5 `.meta` control maps only bind the 30 DualSense inputs in `InputStateTable` (`0x0d7b3390`), and PS5 UI has no PC icon atlas (`PROMPT_SRC1/2` `0x0d7b6674/78`).
+### Next TODOs
+1. **Extended Playtest Polish:**
+   * Collect user feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases) and polish `gta6` bindings if needed.
+2. **Gentle Vehicle Follow-Cam Auto-Center (GTA V PC-Style):**
+   * User preference: **do NOT fully disable** vehicle auto-centering; instead tune/soften high-speed auto-centering (`0x470e4a0` / `0x472e900` called at `0x4bd4bf4`) to feel like **GTA V PC** (light centering while driving, never fighting mouse look).
 3. **Future GTA VI Patch Porting:**
    * Unpack new `eboot.bin` with `tools/unpack_fself.py`.
    * Search `.text` for `c5 f8 10 43 30 c5 f8 59 03 c5 f8 11 03` (`camLookAroundHelper::Update` hook site).
-   * Verify `g_camTimeMs`, free `.text` cave, and free `.bss` slot, re-assemble cave with `--defsym`, and update `CAVE_BYTES` + RVAs in `kbm_gta6_rawaim.c`.
+   * Verify `g_camTimeMs`, `g_camGameplayDirector+0x0c1c`, free `.text` cave, and free `.bss` slot, re-assemble cave with `--defsym`, and update `CAVE_BYTES` + RVAs in `kbm_gta6_rawaim.c`.

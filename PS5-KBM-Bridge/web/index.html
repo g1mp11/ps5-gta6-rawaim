@@ -112,6 +112,12 @@ td.out{color:var(--dim);font-size:13px;white-space:nowrap}
     <div id="game"></div>
   </section>
 
+  <section id="ps5RefSec" style="display:none">
+    <h2 data-i18n="h_ps5ref"></h2>
+    <p class="muted" style="margin-top:-4px" data-i18n="ps5ref_note"></p>
+    <div class="stats" id="ps5RefGrid"></div>
+  </section>
+
   <section>
     <h2 data-i18n="h_profile"></h2>
     <p class="tabs-label" data-i18n="editing"></p>
@@ -230,8 +236,9 @@ es: {
   opt_rel:"Al salir (F12), devolver el teclado/mouse a la PS5",
   opt_autostart:"Iniciar automáticamente al cargar etaHEN",
   opt_notmode:"Avisar con una notificación al pasar de a pie a vehículo (GTA)",
-  raw_note:"Raw Aim 1:1 activo en GTA VI: Sensibilidad, Vertical y ADS funcionan directo; Suavizado, Zona muerta e Impulso están desactivados automáticamente.",
+  raw_note:"Raw Aim 1:1 activo en GTA VI: Sensibilidad, Vertical y ADS funcionan directo; Suavizado, Zona muerta e Impulso están desactivados automáticamente. Auto-Layer activo: A pie / Vehículo / Menú-Mapa (WASD) cambian solos.",
   k_raw:"GTA VI Raw Aim", raw_0:"Esperando GTA VI", raw_1:"Conectado (en pausa/menú)", raw_2:"Activo (1:1)",
+  h_ps5ref:"Guía rápida: Ícono PS5 → Tecla", ps5ref_note:"Muestra qué tecla apretar según el ícono en pantalla (actualizado al modo actual).",
   psens:"Velocidad del cursor y del mouse en el menú",
   ptr_help:"Modo puntero: el mouse mueve el cursor del navegador de la PS5 (clic izq. = ✕, clic der. = ○, rueda = scroll). Se activa solo al abrir esta página desde el ícono o con <b>F11</b> (también en medio de un juego) y se desactiva con el botón PS, al abrir un juego o con F9.",
   opt_openpage:"Al abrir el ícono \"PS5 KBM Bridge\", mostrar esta página en la PS5",
@@ -295,8 +302,9 @@ en: {
   opt_rel:"On exit (F12), hand the keyboard/mouse back to the PS5",
   opt_autostart:"Start automatically when etaHEN loads",
   opt_notmode:"Show a notification when switching between on foot and vehicle (GTA)",
-  raw_note:"GTA VI 1:1 Raw Aim active: Sensitivity, Vertical and ADS apply directly; Smoothing, Deadzone and Curve are bypassed.",
+  raw_note:"GTA VI 1:1 Raw Aim active: Sensitivity, Vertical and ADS apply directly; Smoothing, Deadzone and Curve are bypassed. Auto-Layer active: On foot / Vehicle / Menu-Map (WASD) switch automatically.",
   k_raw:"GTA VI Raw Aim", raw_0:"Waiting for GTA VI", raw_1:"Attached (paused/menu)", raw_2:"Active (1:1)",
+  h_ps5ref:"PS5 Icon → Keyboard Reference", ps5ref_note:"Shows which key matches each on-screen PlayStation icon for the active mode.",
   psens:"Cursor and menu mouse speed",
   ptr_help:"Pointer mode: the mouse moves the PS5 browser cursor (left click = ✕, right click = ○, wheel = scroll). It turns on when you open this page from the icon or with <b>F11</b> (also in the middle of a game) and turns off with the PS button, when a game opens, or with F9.",
   opt_openpage:"When opening the \"PS5 KBM Bridge\" icon, show this page on the PS5",
@@ -480,6 +488,35 @@ function renderRuntime(){
   }
   const ug = $("btnUseGame");
   if (r.title) { ug.style.display = ""; ug.textContent = t("use_in") + (r.title_name || r.title); } else ug.style.display = "none";
+  renderPs5Ref();
+}
+
+function renderPs5Ref(){
+  const sec = $("ps5RefSec"), grid = $("ps5RefGrid");
+  if (!sec || !grid) return;
+  const p = profile();
+  const r = S.runtime;
+  const show = p.id === "gta6" || r.profile === "gta6" || (r.gta6_rawaim || 0) >= 1;
+  sec.style.display = show ? "" : "none";
+  if (!show || !p.actions) return;
+  const curL = r.layer || 0;
+  const ICONS = [
+    ["TRIANGLE", "△"], ["SQUARE", "□"], ["CROSS", "✕"], ["CIRCLE", "○"],
+    ["L1", "L1"], ["R1", "R1"], ["L2", "L2"], ["R2", "R2"],
+    ["L3", "L3"], ["R3", "R3"], ["TOUCHPAD", "Touchpad"], ["OPTIONS", "Options"],
+    ["DPAD_UP", "D-Pad ↑"], ["DPAD_DOWN", "D-Pad ↓"], ["DPAD_LEFT", "D-Pad ←"], ["DPAD_RIGHT", "D-Pad →"]
+  ];
+  const cards = ICONS.map(([tok, sym]) => {
+    const matches = p.actions.filter(a => {
+      const al = a.layer || 0;
+      if (al !== 2 && al !== curL) return false;
+      return a.out.split("+").includes(tok) && (a.keys[0] || a.keys[1]);
+    });
+    const keys = [];
+    matches.forEach(a => a.keys.forEach(k => { if (k) { const lbl = kn(k); if (!keys.includes(lbl)) keys.push(lbl); } }));
+    return `<div class="stat"><div class="k">${esc(sym)}</div><div class="v">${esc(keys.length ? keys.join(" / ") : "—")}</div></div>`;
+  }).join("");
+  setHTML(grid, cards);
 }
 
 function slider(id, label, min, max, step, val, unit){
@@ -514,6 +551,7 @@ function renderConfig(){
   const feel = p.kind === "menu" ? "" : `<details class="note" style="margin:10px 0"${tips ? " open" : ""}><summary>${esc(t("feel_h"))}</summary>
       ${tips ? `<p><b>${esc(t("feel_game"))}</b>${esc(tips)}</p>` : ""}<p class="muted">${esc(t("feel_gen"))}</p></details>`;
   const rawNote = p.id === "gta6" ? `<p class="note">${esc(t("raw_note"))}</p>` : "";
+  renderPs5Ref();
   $("params").innerHTML = feel + rawNote +
     slider("sens",t("s_sens"),1,50,1,p.sens) +
     slider("yratio",t("s_yratio"),25,400,5,p.yratio,"%") +

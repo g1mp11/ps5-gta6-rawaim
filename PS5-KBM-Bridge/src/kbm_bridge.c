@@ -443,8 +443,50 @@ static void *inject_thread(void *unused) {
         int raw_on = gta6_rawaim_update_active(is_gta6, ptr_mode, mdpad, calib,
                                                (f.buttons & KBM_BTN_L1) != 0);
         int raw_st = gta6_rawaim_status();
+        int in_veh = 0, in_menu = 0;
+        int auto_ok = gta6_rawaim_auto_state(&in_veh, &in_menu);
+        static int prev_in_veh = -1, prev_in_menu = -1, saved_veh_layer = KBM_LAYER_VEHICLE;
         pthread_mutex_lock(&g_lock);
         g_rt.gta6_rawaim = raw_st;
+        int use_auto = is_gta6 && auto_ok && !g_overlay && g_engine.map.has_layers;
+        g_engine.auto_layer = use_auto;
+        if (use_auto) {
+            if (in_menu) {
+                if (prev_in_menu != 1 && g_engine.layer != KBM_LAYER_FOOT)
+                    saved_veh_layer = g_engine.layer;
+                if (g_engine.layer != KBM_LAYER_FOOT) {
+                    kbm_set_layer(&g_engine, KBM_LAYER_FOOT);
+                    g_rt.layer = g_engine.layer;
+                    KLOG("AUTO-LAYER -> menu/map (WASD)\n");
+                }
+            } else {
+                if (in_veh) {
+                    if (prev_in_veh != 1 || prev_in_menu == 1) {
+                        int tgt = (prev_in_menu == 1 && saved_veh_layer != KBM_LAYER_FOOT)
+                                  ? saved_veh_layer : KBM_LAYER_VEHICLE;
+                        if (g_engine.layer != tgt) {
+                            kbm_set_layer(&g_engine, tgt);
+                            g_rt.layer = g_engine.layer;
+                            KLOG("AUTO-LAYER -> %s\n", layer_name(g_engine.layer));
+                        }
+                    } else if (g_engine.layer != KBM_LAYER_FOOT) {
+                        saved_veh_layer = g_engine.layer;
+                    }
+                } else {
+                    saved_veh_layer = KBM_LAYER_VEHICLE;
+                    if (g_engine.layer != KBM_LAYER_FOOT) {
+                        kbm_set_layer(&g_engine, KBM_LAYER_FOOT);
+                        g_rt.layer = g_engine.layer;
+                        KLOG("AUTO-LAYER -> on foot\n");
+                    }
+                }
+            }
+            prev_in_veh = in_veh;
+            prev_in_menu = in_menu;
+        } else {
+            prev_in_veh = -1;
+            prev_in_menu = -1;
+        }
         pthread_mutex_unlock(&g_lock);
         g_raw_sens = r_sens; g_raw_yratio = r_yratio;
         g_raw_ads = r_ads;   g_raw_invy = r_invy;

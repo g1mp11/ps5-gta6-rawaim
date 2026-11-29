@@ -13,12 +13,13 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 * **True 1:1 Raw Input:** Zero deadzone, zero stick acceleration, zero turn-speed cap in hipfire, weapon ADS, and vehicle cameras.
 * **Smooth Hipfire ↔ ADS Blending:** Shares the per-frame delta across blended cameras using the engine's camera timestamp (`0xe799610`) so entering or exiting ADS never stalls.
 * **No Walking Auto-Centering:** Injects directly into `camLookAroundHelper::Update` (`0x4b97483`) and signals look-around activity (`[rbx+0x3c0]`), so walking, ADS, and first-person follow-cam timers stay natively suppressed.
+* **Live-Memory Auto-Layer Switching:** Automatically switches between **On-Foot**, **Vehicle** (preserving manual **`B`** bike/aircraft mode), and **Pause/Map Menu** (`WASD` = Left Stick) directly from GTA VI memory (`g_camGameplayDirector+0x0c1c`) without needing to press `F` (manual `F` mode-toggle is gated while auto-layer is active to prevent desyncs).
 * **Smart Mode Switching:**
   * Holding **`Tab` (`L1`)** temporarily hands control back to the virtual right stick for the weapon wheel.
   * **`F11` (Pointer / Settings mode)** or opening the pause menu automatically pauses raw aim and resyncs cleanly on return with zero camera jump.
   * **`F12`** cleanly restores the original 13 bytes in GTA VI memory before exiting.
 * **`VI-Patch` Compatible:** Uses code cave `0x8f6a000` and `.bss` `0xe7c2100`, completely disjoint from [`VI-Patch`](https://github.com/ZiZc3/VI-Patch) (`0x8f692e0..0x8f69fe7`).
-* **Live Web UI (`http://<PS5-IP>:8099` / `F11`):** Shows live `Raw Aim` status (`Active / Attached / Waiting`) and adjusts **Sensitivity**, **Vertical (% of X)**, **Aiming sensitivity (ADS)**, and **Invert vertical axis** in real time.
+* **Live Web UI (`http://<PS5-IP>:8099` / `F11`):** Shows live `Raw Aim` status (`Active / Attached / Waiting`), a dynamic **PS5 Icon → Keyboard Reference** card for the active mode/bindings, and adjusts **Sensitivity**, **Vertical (% of X)**, **Aiming sensitivity (ADS)**, and **Invert vertical axis** in real time.
 
 ---
 
@@ -57,9 +58,9 @@ The compiled bridge ELF is written to `PS5-KBM-Bridge/out/etaHEN/payloads/ps5-kb
 
 ## Repository Layout
 
-* `PS5-KBM-Bridge/src/kbm_gta6_rawaim.c` / `.h` — Kernel/physical R/W attachment, code cave installer, lock-free delta producer, and clean unhook.
-* `PS5-KBM-Bridge/src/kbm_bridge.c` — Integrates raw mouse feeding on USB HID reports and centers virtual `rx/ry` when raw aim is active.
-* `probe/` — Lightweight read-only PS5 memory probe used during reverse engineering.
+* `PS5-KBM-Bridge/src/kbm_gta6_rawaim.c` / `.h` — Kernel/physical R/W attachment, code cave installer, lock-free delta producer, live-memory auto-layer detection, and clean unhook.
+* `PS5-KBM-Bridge/src/kbm_bridge.c` — Integrates raw mouse feeding on USB HID reports, centers virtual `rx/ry` when raw aim is active, and applies auto-layer switching.
+* `probe/` — Lightweight read-only PS5 memory probes (`probe.c`, `probe_kbm*.c`, `probe_veh.c`) used during reverse engineering.
 * `tools/unpack_fself.py` — Helper to unpack decrypted fSELF `eboot.bin` into an ELF for offline analysis.
 * `HANDOFF.md` — Full reverse-engineering notes, RVAs, memory layout, and cave disassembly for future updates.
 

@@ -11,6 +11,7 @@ int  gta6_rawaim_update_active(int is_gta6_title, int pointer_mode,
                                int mouse_dpad, int calib_active,
                                int l1_held);
 int  gta6_rawaim_status(void); /* 0 = waiting, 1 = attached/paused, 2 = active */
+int  gta6_rawaim_auto_state(int *in_vehicle, int *in_menu);
 void gta6_rawaim_feed(int dx, int dy, int sens, int yratio,
                       int ads_pct, int invert_y, int l2_held);
 void gta6_rawaim_shutdown(void);

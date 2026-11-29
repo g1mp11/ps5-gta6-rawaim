@@ -25,6 +25,8 @@ int sceKernelGetAppInfo(pid_t pid, void *info);
 #define GTA6_HOOK_RVA     0x04b97483ull
 #define GTA6_CAVE_RVA     0x08f6a000ull
 #define GTA6_STATE_RVA    0x0e7c2100ull
+#define GTA6_CAM_DIR_RVA  0x0adb8a30ull
+#define GTA6_DIR_INVEH_OFF 0x0c1cull
 #define GTA6_MAGIC        0x52415736u /* 'RAW6' */
 #define GTA6_SENS_SCALE   0.00035
 
@@ -77,6 +79,8 @@ static uint64_t g_cr3  = 0;
 static int      g_attached = 0;
 static int      g_hook_live = 0;
 static int      g_active = 0;
+static int      g_in_vehicle = 0;
+static int      g_in_menu = 0;
 static uint64_t g_last_attach_ns = 0;
 static uint64_t g_last_hit_poll_ns = 0;
 static uint64_t g_last_hit_change_ns = 0;
@@ -192,6 +196,8 @@ static void detach_locked(void) {
     g_attached = 0;
     g_hook_live = 0;
     g_active = 0;
+    g_in_vehicle = 0;
+    g_in_menu = 0;
     g_pid = -1;
     g_base = 0;
     g_cr3 = 0;
@@ -296,6 +302,8 @@ void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
             set_enabled_locked(0);
         }
         g_hook_live = 0;
+        g_in_vehicle = 0;
+        g_in_menu = 0;
         pthread_mutex_unlock(&g_raw_lock);
         return;
     }
@@ -324,6 +332,15 @@ void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
         }
         g_hook_live = (g_last_hit_change_ns != 0) &&
                       ((now_ns - g_last_hit_change_ns) < 350000000ull);
+        g_in_menu = !g_hook_live;
+
+        uint64_t dir = 0;
+        if (phys_rw(g_base + GTA6_CAM_DIR_RVA, &dir, sizeof(dir), 0) == 0 &&
+            dir >= 0x400000ull && (dir & 7) == 0) {
+            uint8_t inveh = 0;
+            if (phys_rw(dir + GTA6_DIR_INVEH_OFF, &inveh, sizeof(inveh), 0) == 0)
+                g_in_vehicle = (inveh != 0) ? 1 : 0;
+        }
     }
     pthread_mutex_unlock(&g_raw_lock);
 #endif
@@ -359,6 +376,21 @@ int gta6_rawaim_status(void) {
     int st = !g_attached ? 0 : (g_active ? 2 : 1);
     pthread_mutex_unlock(&g_raw_lock);
     return st;
+#endif
+}
+
+int gta6_rawaim_auto_state(int *in_vehicle, int *in_menu) {
+#if KBM_DIAG_ONLY
+    if (in_vehicle) *in_vehicle = 0;
+    if (in_menu) *in_menu = 0;
+    return 0;
+#else
+    pthread_mutex_lock(&g_raw_lock);
+    int att = g_attached;
+    if (in_vehicle) *in_vehicle = att ? g_in_vehicle : 0;
+    if (in_menu) *in_menu = att ? g_in_menu : 0;
+    pthread_mutex_unlock(&g_raw_lock);
+    return att;
 #endif
 }
 
