@@ -47,6 +47,7 @@ typedef struct {
     int etahen;             /* /data/etaHEN exists (autostart only applies to etaHEN) */
     int pointer_mode;       /* mouse drives the PS5 browser cursor */
     int stick_mode;         /* minigame stick mode: raw aim paused, mouse = R-Stick, WASD = L-Stick */
+    int paused;             /* bridge paused: virtual pad neutral, raw aim paused */
     int gta6_rawaim;        /* 0=waiting, 1=attached/paused, 2=1:1 active */
     int sys_lang;           /* PS5 system language: KBM_LANG_ES / EN, AUTO = unknown */
     int lang;               /* effective language (config, else system) */
@@ -67,6 +68,7 @@ typedef struct {
     int  (*set_autostart)(void *user, int on, char *msg, size_t n);
     void (*set_pointer)(void *user, int on);             /* lock held */
     void (*set_stick)(void *user, int on);               /* lock held */
+    void (*set_paused)(void *user, int on);              /* lock held */
     void (*set_layer)(void *user, int layer);            /* lock held: 0 on foot, 1 vehicle */
     const char *profiles_dir;   /* custom profile files; NULL = import/delete not saved to disk */
     void (*retake)(void *user);                         /* drop and take keyboard/mouse again. lock NOT held */

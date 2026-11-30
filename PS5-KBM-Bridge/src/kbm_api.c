@@ -77,8 +77,8 @@ static void rt_json(KbmJson *j, const KbmRuntime *r) {
     kbm_json_raw(j, ",\"profile\":"); kbm_json_str(j, r->profile);
     kbm_json_raw(j, ",\"auto_profile\":"); kbm_json_str(j, r->auto_profile);
     kbm_json_fmt(j, ",\"hz\":%d,\"kb_reports_5s\":%u,\"mouse_reports_5s\":%u,\"e2i_p50_us\":%u,\"e2i_p95_us\":%u,"
-                 "\"uptime_s\":%u,\"idle_s\":%u,\"autostart_avail\":%d,\"autostart_on\":%d,\"etahen\":%d,\"pointer_mode\":%d,\"stick_mode\":%d,\"gta6_rawaim\":%d,\"ip\":", r->hz, r->kb_reports_5s, r->mouse_reports_5s,
-                 r->e2i_p50_us, r->e2i_p95_us, r->uptime_s, r->idle_s, r->autostart_avail, r->autostart_on, r->etahen, r->pointer_mode, r->stick_mode, r->gta6_rawaim);
+                 "\"uptime_s\":%u,\"idle_s\":%u,\"autostart_avail\":%d,\"autostart_on\":%d,\"etahen\":%d,\"pointer_mode\":%d,\"stick_mode\":%d,\"paused\":%d,\"gta6_rawaim\":%d,\"ip\":", r->hz, r->kb_reports_5s, r->mouse_reports_5s,
+                 r->e2i_p50_us, r->e2i_p95_us, r->uptime_s, r->idle_s, r->autostart_avail, r->autostart_on, r->etahen, r->pointer_mode, r->stick_mode, r->paused, r->gta6_rawaim);
     kbm_json_str(j, r->ip);
     kbm_json_fmt(j, ",\"sys_lang\":\"%s\",\"lang\":\"%s\"", r->sys_lang ? kbm_lang_code(r->sys_lang) : "", kbm_lang_code(r->lang));
     kbm_json_raw(j, ",\"pad\":"); kbm_json_str(j, r->pad);
@@ -272,6 +272,11 @@ int kbm_api_command(KbmApi *api, const char *path, const KbmQuery *q, char *out,
         int on = 0;
         get_int(q, "on", &on);
         if (api->set_stick) api->set_stick(api->user, on ? 1 : 0);
+        code = reply(out, n, 1, NULL, NULL, NULL);
+    } else if (!strcmp(path, "/api/pause")) {
+        int on = 0;
+        get_int(q, "on", &on);
+        if (api->set_paused) api->set_paused(api->user, on ? 1 : 0);
         code = reply(out, n, 1, NULL, NULL, NULL);
     } else if (!strcmp(path, "/api/export")) {
         const KbmProfile *p = kbm_config_profile(c, pid);

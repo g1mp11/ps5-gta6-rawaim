@@ -18,7 +18,8 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 * **Live-Memory Auto-Layer Switching:** Automatically switches between **On-Foot**, **Vehicle** (preserving manual **`B`** bike/aircraft mode), and **Pause/Map Menu** (`WASD` = Left Stick) directly from GTA VI memory (`g_camGameplayDirector+0x0c1c`) without needing to press `F` (manual `F` mode-toggle is gated while auto-layer is active to prevent desyncs).
 * **Smart Mode Switching:**
   * Holding **`Tab` (`L1`)** temporarily hands control back to the virtual right stick for the weapon wheel.
-  * Pressing **`F7` (Minigame / Stick Mode)** temporarily pauses Raw Aim and switches to virtual sticks (`Mouse` = Right Stick, `WASD` = Left Stick) for **car hotwiring**, **pool aiming**, and **fishing** (set Fishing controls to **Option 2** in GTA VI Settings). Press **`F7`** again to return to 1:1 Raw Aim and Auto-Layer.
+  * Pressing **`F6` (Pause / Resume Bridge)** temporarily suspends KB+M injection (resetting all virtual buttons/sticks to neutral) and pauses Raw Aim so you can pick up a physical DualSense (e.g., for flying missions) without stopping the payload; press **`F6`** again to resume cleanly with zero camera snap.
+  * Pressing **`F7` (Minigame / Stick Mode)** temporarily pauses Raw Aim and switches to virtual sticks (`Mouse` = Right Stick, `WASD` = Left Stick) for **car hotwiring**, **pool aiming**, **fishing** (set Fishing controls to **Option 2** in GTA VI Settings), and **Chapter 1 pressure-washer (`L2+R2`)**. Press **`F7`** again to return to 1:1 Raw Aim and Auto-Layer.
   * **`V`** is bound to **Focus Mode (`L3+R3`)** so **`M` (`Touchpad`)** stays free for the Map.
   * **`F11` (Pointer / Settings mode)** or opening the pause menu automatically pauses raw aim and resyncs cleanly on return with zero camera jump.
   * **`F12`** cleanly restores the original 13 bytes in GTA VI memory before exiting.

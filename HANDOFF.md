@@ -213,7 +213,8 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
   * Live Web UI on port `8098` (`/api/state`, `/api/set`, `/api/stop`) with `/data/ps5-gta6-gyro.ini` persistence and `L1 + R1 + Options` (1.5s) clean unhook.
 * **KBM Usability Fixes (`gta6.json`, `kbm_bridge.c`, `kbm_keys.c/.h`, `web/index.html`):**
   * Added **`Focus Mode (L3+R3)`** action bound to **`V`** (`layer: "both"`), keeping `Touchpad` (`M`) free for the Map.
-  * Added **`F7` Minigame / Stick Mode** (and Web UI `/api/stick` button): pauses Raw Aim (`Mouse = Right Stick`) and forces `WASD = Left Stick` for car hotwiring, pool aiming, and fishing; pressing `F7` again restores 1:1 Raw Aim and Auto-Layer.
+  * Added **`F6` Pause / Resume Bridge** (and Web UI `/api/pause` button): resets the virtual DualSense to neutral, suspends injection, and pauses Raw Aim so a DualSense can be used temporarily (e.g., flying missions) and resumed with zero camera snap.
+  * Added **`F7` Minigame / Stick Mode** (and Web UI `/api/stick` button): pauses Raw Aim (`Mouse = Right Stick`) and forces `WASD = Left Stick` for car hotwiring, pool aiming, fishing, and Chapter 1 pressure-washer (`L2+R2`); pressing `F7` again restores 1:1 Raw Aim and Auto-Layer.
   * Updated `gta6.json` tips and `README.md` with the in-game **Fishing Option 2** setting note.
 
 ### Released in `v1.1.0`

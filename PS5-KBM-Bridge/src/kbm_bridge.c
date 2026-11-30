@@ -206,9 +206,11 @@ const char *kbm_tr(const char *es, const char *en) { return lang_en() ? en : es;
 /* Same arguments for both formats. */
 #define NOTIFY2(es, en, ...) do { if (g_notify) g_notify(lang_en() ? (en) : (es), __VA_ARGS__); } while (0)
 
+static int g_paused = 0;                 /* bridge paused (F6), guarded by g_lock */
 static void set_status(const char *s) { snprintf(g_rt.status, sizeof(g_rt.status), "%s", s); }
 static void refresh_status_locked(void) {
     if (g_stop_requested) set_status("stopped");
+    else if (g_paused) set_status("paused");
     else if (!g_want_capture) set_status("native");
     else if (g_diag_release_until) set_status("released");
     else if (KBM_DIAG_ONLY) set_status("diag");
@@ -308,6 +310,7 @@ static void capture_cancel(void *u) { (void)u; kbm_capture_cancel(&g_engine); }
 /* Pointer mode: mouse drives the PS5 browser cursor. lock held. */
 static volatile int g_pointer_notify = -1;   /* -1 none, 0 off, 1 on: shown by the watcher */
 static volatile int g_stick_notify = -1;     /* -1 none, 0 off, 1 on: shown by the watcher */
+static volatile int g_pause_notify = -1;     /* -1 none, 0 off, 1 on: shown by the watcher */
 static int g_stick_mode = 0;                 /* minigame stick mode (F7), guarded by g_lock */
 static volatile int g_open_settings_req = 0;  /* F11: the watcher opens the settings page */
 static void set_pointer_locked(int on, const char *why) {
@@ -326,11 +329,21 @@ static void set_stick_locked(int on, const char *why) {
     g_stick_notify = on;
     KLOG("stick mode %s (%s)\n", on ? "ON" : "off", why);
 }
+static void set_paused_locked(int on, const char *why) {
+    if (g_paused == on) return;
+    g_paused = on;
+    g_rt.paused = on;
+    kbm_reset_motion(&g_engine);
+    refresh_status_locked();
+    g_pause_notify = on;
+    KLOG("bridge %s (%s)\n", on ? "PAUSED" : "RESUMED", why);
+}
 static const char *layer_name(int l) {
     return l == KBM_LAYER_VEHICLE ? "car" : l == KBM_LAYER_BIKE ? "bike" : l == KBM_LAYER_AIR ? "aircraft" : "on foot";
 }
 static void api_set_pointer(void *u, int on) { (void)u; set_pointer_locked(on, "web UI"); }
 static void api_set_stick(void *u, int on) { (void)u; set_stick_locked(on, "web UI"); }
+static void api_set_paused(void *u, int on) { (void)u; set_paused_locked(on, "web UI"); }
 static void api_set_layer(void *u, int layer) {   /* lock held */
     (void)u;
     kbm_set_layer(&g_engine, layer);
@@ -416,14 +429,49 @@ static void *inject_thread(void *unused) {
     (void)unused;
     uint64_t next = mono_ns(), next_stats = 0;
     KbmSamples ins = {0}, e2i = {0};
-    int was_enabled = 0;
+    int was_enabled = 0, was_paused = 0;
     uint64_t frames = 0;
     while (g_running && !g_stop_requested) {
         pthread_mutex_lock(&g_lock);
         int hz = kbm_config_effective_hz(&g_cfg);
+        int paused = g_paused;
         pthread_mutex_unlock(&g_lock);
         const uint64_t period = 1000000000ull / (uint64_t)hz;
         if (!g_injection_enabled) { sleep_ns(16000000); next = mono_ns(); continue; }
+        if (paused) {
+            pthread_mutex_lock(&g_lock);
+            int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
+            int ptr_mode = g_engine.pointer_mode;
+            int mdpad = g_engine.map.mouse_dpad;
+            int calib = g_engine.calib_active;
+            pthread_mutex_unlock(&g_lock);
+            gta6_rawaim_poll(mono_ns(), is_gta6);
+            gta6_rawaim_update_active(is_gta6, ptr_mode, mdpad, calib, 1, 1);
+            g_raw_active = 0;
+            pthread_mutex_lock(&g_lock);
+            g_rt.gta6_rawaim = gta6_rawaim_status();
+            pthread_mutex_unlock(&g_lock);
+            if (!was_paused) {
+                was_paused = 1;
+                ScePadData neutral;
+                memset(&neutral, 0, sizeof(neutral));
+                neutral.leftStick.x = 128; neutral.leftStick.y = 128;
+                neutral.rightStick.x = 128; neutral.rightStick.y = 128;
+                neutral.quat.w = 1.0f;
+                neutral.connected = 1;
+                g_inject(&neutral);
+            }
+            sleep_ns(16000000);
+            next = mono_ns();
+            continue;
+        }
+        if (was_paused) {
+            was_paused = 0;
+            pthread_mutex_lock(&g_lock);
+            kbm_reset_motion(&g_engine);
+            g_pending_evt_ns = 0;
+            pthread_mutex_unlock(&g_lock);
+        }
         if (!was_enabled) {
             was_enabled = 1;
             pthread_mutex_lock(&g_lock);
@@ -659,7 +707,7 @@ static int reclaim_ifaces(int fd, const HidBootLayout *l, const char *path) {
 typedef struct {
     int owner;               /* worker index */
     unsigned mouse_logged, kb_logged;
-    int f7_was, f8_was, f9_was, f10_was, f11_was, f12_was;
+    int f6_was, f7_was, f8_was, f9_was, f10_was, f11_was, f12_was;
 } KbmSinkCtx;
 
 static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uint64_t t_ns) {
@@ -710,9 +758,10 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
     if (kind == KBM_KIND_KEYBOARD) {
         ++g_win_kb;
         ++g_kb_since_take;
-        int slots = 0, f7 = 0, f8 = 0, f9 = 0, f10 = 0, f11 = 0, f12 = 0;
+        int slots = 0, f6 = 0, f7 = 0, f8 = 0, f9 = 0, f10 = 0, f11 = 0, f12 = 0;
         for (int j = 2; j < 8; ++j) {
             if (buf[j]) ++slots;
+            if (buf[j] == KBM_KEY_F6) f6 = 1;
             if (buf[j] == KBM_KEY_F7) f7 = 1;
             if (buf[j] == KBM_KEY_F8) f8 = 1;
             if (buf[j] == KBM_KEY_F9) f9 = 1;
@@ -752,6 +801,11 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
                                     "KBM: measuring the dead zone. The camera will turn slowly: click as soon as it starts moving (Esc cancels)"));
             }
         }
+        if (f6 && !c->f6_was && !KBM_DIAG_ONLY) {
+            pthread_mutex_lock(&g_lock);
+            set_paused_locked(!g_paused, "F6");
+            pthread_mutex_unlock(&g_lock);
+        }
         if (f7 && !c->f7_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
             set_stick_locked(!g_stick_mode, "F7");
@@ -766,7 +820,7 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
             g_open_settings_req = 1;
             KLOG("F11 pressed: opening settings page in the PS5 browser\n");
         }
-        c->f7_was = f7; c->f8_was = f8; c->f9_was = f9; c->f10_was = f10; c->f11_was = f11; c->f12_was = f12;
+        c->f6_was = f6; c->f7_was = f7; c->f8_was = f8; c->f9_was = f9; c->f10_was = f10; c->f11_was = f11; c->f12_was = f12;
     } else {
         ++g_win_mouse;
         ++g_mouse_since_take;
@@ -1481,6 +1535,13 @@ static void *watch_thread(void *unused) {
                                         "KBM: Stick / Minigame mode (mouse = R-Stick, WASD = L-Stick). F7 to return to Raw Aim"));
             else NOTIFY("%s", kbm_tr("KBM: Raw Aim restaurado", "KBM: Raw Aim mode restored"));
         }
+        if (g_pause_notify >= 0) {
+            int on = g_pause_notify;
+            g_pause_notify = -1;
+            if (on) NOTIFY("%s", kbm_tr("KBM: puente pausado (usa tu DualSense). F6 para reanudar",
+                                        "KBM: Bridge paused (DualSense ready). Press F6 to resume"));
+            else NOTIFY("%s", kbm_tr("KBM: puente reanudado", "KBM: Bridge resumed"));
+        }
         if (dirty) save_config();
         if ((tick % 30) == 0) update_ip();
         if ((tick % 5) == 0) refresh_autostart();
@@ -1545,6 +1606,7 @@ int kbm_bridge_start(kbm_inject_cb inject, kbm_notify_cb notify) {
     g_api.set_autostart = api_set_autostart;
     g_api.set_pointer = api_set_pointer;
     g_api.set_stick = api_set_stick;
+    g_api.set_paused = api_set_paused;
     g_api.set_layer = api_set_layer;
     g_api.profiles_dir = KBM_PROFILES_DIR;
     g_api.retake = api_retake;
