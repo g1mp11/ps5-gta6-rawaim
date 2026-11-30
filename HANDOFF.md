@@ -226,6 +226,9 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
   * Verified `ioKeyboardMouse` (`0x0e063540`) is live at engine level but PS5 `.meta` control maps only bind the 30 DualSense inputs in `InputStateTable` (`0x0d7b3390`), and PS5 UI has no PC icon atlas (`PROMPT_SRC1/2` `0x0d7b6674/78`).
 
 ### Next TODOs
+0. **Open leads (reported by users, unverified):**
+   * **`LPZ-Framegen` conflict:** game crashes at load when used together with this mod (suspected hook / code cave overlap). Compare its patched addresses against our caves (`0x08f6a000..0x08f6a300`), hook sites (`0x04b97483`, `0x084123fd`) and `.bss` (`0x0e7c2100..0x0e7c215c`).
+   * **Right-stick float hook:** `CPad::Update` stores the processed right stick at `0x08412d39` (`vmovlps [rbx+0x38], xmm8`) and `0x08412ded` (`vmovlps [rbx+0x40], xmm2`); reported static address `0x0e063668`. Instructions are confirmed in `eboot.elf`, runtime address is not. Could replace the `F7` Stick Mode for minigames, but it is a rate (not a delta), so verify 1:1 feel with a read-only probe first.
 1. **Extended Playtest Polish:**
    * Collect feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases) and polish `gta6` bindings if needed.
 2. **Gentle Vehicle Follow-Cam Auto-Center (GTA V PC-Style):**
