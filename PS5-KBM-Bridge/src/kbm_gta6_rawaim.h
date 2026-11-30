@@ -9,7 +9,7 @@
 void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title);
 int  gta6_rawaim_update_active(int is_gta6_title, int pointer_mode,
                                int mouse_dpad, int calib_active,
-                               int l1_held);
+                               int l1_held, int stick_mode);
 int  gta6_rawaim_status(void); /* 0 = waiting, 1 = attached/paused, 2 = active */
 int  gta6_rawaim_auto_state(int *in_vehicle, int *in_menu);
 void gta6_rawaim_feed(int dx, int dy, int sens, int yratio,

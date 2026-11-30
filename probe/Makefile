@@ -18,5 +18,8 @@ kbm3:
 veh:
 	$(CC) $(CFLAGS) -o veh-probe.elf probe_veh.c
 
+gyro:
+	$(CC) $(CFLAGS) -o gyro-probe.elf probe_gyro.c
+
 clean:
-	rm -f rawaim-probe.elf kbm-probe.elf kbm-probe2.elf kbm-probe3.elf veh-probe.elf
+	rm -f rawaim-probe.elf kbm-probe.elf kbm-probe2.elf kbm-probe3.elf veh-probe.elf gyro-probe.elf

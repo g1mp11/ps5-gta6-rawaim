@@ -307,6 +307,8 @@ static void capture_cancel(void *u) { (void)u; kbm_capture_cancel(&g_engine); }
 
 /* Pointer mode: mouse drives the PS5 browser cursor. lock held. */
 static volatile int g_pointer_notify = -1;   /* -1 none, 0 off, 1 on: shown by the watcher */
+static volatile int g_stick_notify = -1;     /* -1 none, 0 off, 1 on: shown by the watcher */
+static int g_stick_mode = 0;                 /* minigame stick mode (F7), guarded by g_lock */
 static volatile int g_open_settings_req = 0;  /* F11: the watcher opens the settings page */
 static void set_pointer_locked(int on, const char *why) {
     if (g_engine.pointer_mode == on) return;
@@ -316,10 +318,19 @@ static void set_pointer_locked(int on, const char *why) {
     g_pointer_notify = on;
     KLOG("pointer mode %s (%s)\n", on ? "ON" : "off", why);
 }
+static void set_stick_locked(int on, const char *why) {
+    if (g_stick_mode == on) return;
+    g_stick_mode = on;
+    g_rt.stick_mode = on;
+    kbm_reset_motion(&g_engine);
+    g_stick_notify = on;
+    KLOG("stick mode %s (%s)\n", on ? "ON" : "off", why);
+}
 static const char *layer_name(int l) {
     return l == KBM_LAYER_VEHICLE ? "car" : l == KBM_LAYER_BIKE ? "bike" : l == KBM_LAYER_AIR ? "aircraft" : "on foot";
 }
 static void api_set_pointer(void *u, int on) { (void)u; set_pointer_locked(on, "web UI"); }
+static void api_set_stick(void *u, int on) { (void)u; set_stick_locked(on, "web UI"); }
 static void api_set_layer(void *u, int layer) {   /* lock held */
     (void)u;
     kbm_set_layer(&g_engine, layer);
@@ -431,6 +442,7 @@ static void *inject_thread(void *unused) {
         if (g_engine.pointer_mode && (f.buttons & KBM_BTN_PS)) set_pointer_locked(0, "PS button");
         int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
         int ptr_mode = g_engine.pointer_mode;
+        int stick_mode = g_stick_mode;
         int mdpad = g_engine.map.mouse_dpad;
         int calib = g_engine.calib_active;
         int r_sens = g_engine.map.sens, r_yratio = g_engine.map.yratio;
@@ -441,28 +453,29 @@ static void *inject_thread(void *unused) {
 
         gta6_rawaim_poll(now, is_gta6);
         int raw_on = gta6_rawaim_update_active(is_gta6, ptr_mode, mdpad, calib,
-                                               (f.buttons & KBM_BTN_L1) != 0);
+                                               (f.buttons & KBM_BTN_L1) != 0, stick_mode);
         int raw_st = gta6_rawaim_status();
         int in_veh = 0, in_menu = 0;
         int auto_ok = gta6_rawaim_auto_state(&in_veh, &in_menu);
-        static int prev_in_veh = -1, prev_in_menu = -1, saved_veh_layer = KBM_LAYER_VEHICLE;
+        static int prev_in_veh = -1, prev_force_foot = -1, saved_veh_layer = KBM_LAYER_VEHICLE;
         pthread_mutex_lock(&g_lock);
         g_rt.gta6_rawaim = raw_st;
         int use_auto = is_gta6 && auto_ok && !g_overlay && g_engine.map.has_layers;
         g_engine.auto_layer = use_auto;
         if (use_auto) {
-            if (in_menu) {
-                if (prev_in_menu != 1 && g_engine.layer != KBM_LAYER_FOOT)
+            int force_foot = in_menu || stick_mode;
+            if (force_foot) {
+                if (prev_force_foot != 1 && g_engine.layer != KBM_LAYER_FOOT)
                     saved_veh_layer = g_engine.layer;
                 if (g_engine.layer != KBM_LAYER_FOOT) {
                     kbm_set_layer(&g_engine, KBM_LAYER_FOOT);
                     g_rt.layer = g_engine.layer;
-                    KLOG("AUTO-LAYER -> menu/map (WASD)\n");
+                    KLOG("AUTO-LAYER -> %s\n", stick_mode ? "stick/minigame (WASD)" : "menu/map (WASD)");
                 }
             } else {
                 if (in_veh) {
-                    if (prev_in_veh != 1 || prev_in_menu == 1) {
-                        int tgt = (prev_in_menu == 1 && saved_veh_layer != KBM_LAYER_FOOT)
+                    if (prev_in_veh != 1 || prev_force_foot == 1) {
+                        int tgt = (prev_force_foot == 1 && saved_veh_layer != KBM_LAYER_FOOT)
                                   ? saved_veh_layer : KBM_LAYER_VEHICLE;
                         if (g_engine.layer != tgt) {
                             kbm_set_layer(&g_engine, tgt);
@@ -482,10 +495,10 @@ static void *inject_thread(void *unused) {
                 }
             }
             prev_in_veh = in_veh;
-            prev_in_menu = in_menu;
+            prev_force_foot = force_foot;
         } else {
             prev_in_veh = -1;
-            prev_in_menu = -1;
+            prev_force_foot = -1;
         }
         pthread_mutex_unlock(&g_lock);
         g_raw_sens = r_sens; g_raw_yratio = r_yratio;
@@ -646,7 +659,7 @@ static int reclaim_ifaces(int fd, const HidBootLayout *l, const char *path) {
 typedef struct {
     int owner;               /* worker index */
     unsigned mouse_logged, kb_logged;
-    int f8_was, f9_was, f10_was, f11_was, f12_was;
+    int f7_was, f8_was, f9_was, f10_was, f11_was, f12_was;
 } KbmSinkCtx;
 
 static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uint64_t t_ns) {
@@ -697,9 +710,10 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
     if (kind == KBM_KIND_KEYBOARD) {
         ++g_win_kb;
         ++g_kb_since_take;
-        int slots = 0, f8 = 0, f9 = 0, f10 = 0, f11 = 0, f12 = 0;
+        int slots = 0, f7 = 0, f8 = 0, f9 = 0, f10 = 0, f11 = 0, f12 = 0;
         for (int j = 2; j < 8; ++j) {
             if (buf[j]) ++slots;
+            if (buf[j] == KBM_KEY_F7) f7 = 1;
             if (buf[j] == KBM_KEY_F8) f8 = 1;
             if (buf[j] == KBM_KEY_F9) f9 = 1;
             if (buf[j] == KBM_KEY_F10) f10 = 1;
@@ -738,6 +752,11 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
                                     "KBM: measuring the dead zone. The camera will turn slowly: click as soon as it starts moving (Esc cancels)"));
             }
         }
+        if (f7 && !c->f7_was && !KBM_DIAG_ONLY) {
+            pthread_mutex_lock(&g_lock);
+            set_stick_locked(!g_stick_mode, "F7");
+            pthread_mutex_unlock(&g_lock);
+        }
         if (f9 && !c->f9_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
             set_pointer_locked(!g_engine.pointer_mode, "F9");
@@ -747,7 +766,7 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
             g_open_settings_req = 1;
             KLOG("F11 pressed: opening settings page in the PS5 browser\n");
         }
-        c->f8_was = f8; c->f9_was = f9; c->f10_was = f10; c->f11_was = f11; c->f12_was = f12;
+        c->f7_was = f7; c->f8_was = f8; c->f9_was = f9; c->f10_was = f10; c->f11_was = f11; c->f12_was = f12;
     } else {
         ++g_win_mouse;
         ++g_mouse_since_take;
@@ -1381,6 +1400,7 @@ static void *watch_thread(void *unused) {
             apply_profile_locked(tid);
             if (tid[0]) {
                 set_pointer_locked(0, "game started");
+                set_stick_locked(0, "game started");
                 KLOG("title %s \"%s\": profile=%s (%s)%s\n", tid, g_rt.title_name[0] ? g_rt.title_name : "?",
                      g_rt.profile, g_rt.title_source, g_rt.native_suggested ? " [db: native KB+M on PS5]" : "");
             }
@@ -1454,6 +1474,13 @@ static void *watch_thread(void *unused) {
                                         "KBM: pointer mode (mouse = cursor). F9 or PS button to go back"));
             else NOTIFY("%s", kbm_tr("KBM: mouse = camara", "KBM: mouse = camera"));
         }
+        if (g_stick_notify >= 0) {
+            int on = g_stick_notify;
+            g_stick_notify = -1;
+            if (on) NOTIFY("%s", kbm_tr("KBM: modo stick/minijuego (mouse = stick der., WASD = stick izq.). F7 para volver a Raw Aim",
+                                        "KBM: Stick / Minigame mode (mouse = R-Stick, WASD = L-Stick). F7 to return to Raw Aim"));
+            else NOTIFY("%s", kbm_tr("KBM: Raw Aim restaurado", "KBM: Raw Aim mode restored"));
+        }
         if (dirty) save_config();
         if ((tick % 30) == 0) update_ip();
         if ((tick % 5) == 0) refresh_autostart();
@@ -1517,6 +1544,7 @@ int kbm_bridge_start(kbm_inject_cb inject, kbm_notify_cb notify) {
     g_api.capture_start = capture_start; g_api.capture_cancel = capture_cancel; g_api.stop = api_stop;
     g_api.set_autostart = api_set_autostart;
     g_api.set_pointer = api_set_pointer;
+    g_api.set_stick = api_set_stick;
     g_api.set_layer = api_set_layer;
     g_api.profiles_dir = KBM_PROFILES_DIR;
     g_api.retake = api_retake;

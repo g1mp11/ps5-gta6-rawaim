@@ -348,15 +348,15 @@ void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
 
 int gta6_rawaim_update_active(int is_gta6_title, int pointer_mode,
                               int mouse_dpad, int calib_active,
-                              int l1_held) {
+                              int l1_held, int stick_mode) {
 #if KBM_DIAG_ONLY
     (void)is_gta6_title; (void)pointer_mode; (void)mouse_dpad;
-    (void)calib_active; (void)l1_held;
+    (void)calib_active; (void)l1_held; (void)stick_mode;
     return 0;
 #else
     pthread_mutex_lock(&g_raw_lock);
     int want = g_attached && g_hook_live && is_gta6_title &&
-               !pointer_mode && !mouse_dpad && !calib_active && !l1_held;
+               !pointer_mode && !mouse_dpad && !calib_active && !l1_held && !stick_mode;
     if (want != g_active) {
         g_active = want;
         if (want) bump_reset_locked();

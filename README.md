@@ -1,10 +1,12 @@
-# PS5 GTA VI — PC-Like Mouse & Keyboard Support (`PPSA38500`)
+# PS5 GTA VI — Raw Mouse & Keyboard + Direct DualSense Gyro Aim & Steering (`PPSA38500`)
 
 **By [`soldsawn`](https://github.com/soldsawn)** · Built on [`PS5-KBM-Bridge`](https://github.com/coru182/PS5-KBM-Bridge)
 
-Play **Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)** on jailbroken PS5 with **true 1:1 raw mouse aim** (no right-stick emulation), full keyboard controls, and automatic on-foot / vehicle / menu switching.
+Play **Grand Theft Auto VI (`PPSA38500`, `v01.002.001`)** on jailbroken PS5 with:
+1. **`ps5-kbm-bridge-rawaim.elf`** — **True 1:1 raw mouse aim** (no right-stick emulation), full keyboard controls, and automatic on-foot / vehicle / menu switching.
+2. **`ps5-gta6-gyro.elf`** — **Direct 1:1 DualSense Gyro Aim** (injected straight into GTA VI's camera) and **Vehicle Gyro Steering** (`leftStick.x` tilt steering).
 
-Instead of emulating a right analog stick (which suffers from Rockstar's deadzone, acceleration ramp-up, and turn-speed cap), this payload injects USB mouse deltas directly in radians into GTA VI's live camera update while automatically switching keyboard layers between on-foot, vehicle, and menu/map modes.
+Instead of emulating a right analog stick (which suffers from Rockstar's deadzone, acceleration ramp-up, and turn-speed cap), both payloads inject deltas directly in radians into GTA VI's live camera update.
 
 ---
 
@@ -16,6 +18,8 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 * **Live-Memory Auto-Layer Switching:** Automatically switches between **On-Foot**, **Vehicle** (preserving manual **`B`** bike/aircraft mode), and **Pause/Map Menu** (`WASD` = Left Stick) directly from GTA VI memory (`g_camGameplayDirector+0x0c1c`) without needing to press `F` (manual `F` mode-toggle is gated while auto-layer is active to prevent desyncs).
 * **Smart Mode Switching:**
   * Holding **`Tab` (`L1`)** temporarily hands control back to the virtual right stick for the weapon wheel.
+  * Pressing **`F7` (Minigame / Stick Mode)** temporarily pauses Raw Aim and switches to virtual sticks (`Mouse` = Right Stick, `WASD` = Left Stick) for **car hotwiring**, **pool aiming**, and **fishing** (set Fishing controls to **Option 2** in GTA VI Settings). Press **`F7`** again to return to 1:1 Raw Aim and Auto-Layer.
+  * **`V`** is bound to **Focus Mode (`L3+R3`)** so **`M` (`Touchpad`)** stays free for the Map.
   * **`F11` (Pointer / Settings mode)** or opening the pause menu automatically pauses raw aim and resyncs cleanly on return with zero camera jump.
   * **`F12`** cleanly restores the original 13 bytes in GTA VI memory before exiting.
 * **`VI-Patch` Compatible:** Uses code cave `0x8f6a000` and `.bss` `0xe7c2100`, completely disjoint from [`VI-Patch`](https://github.com/ZiZc3/VI-Patch) (`0x8f692e0..0x8f69fe7`).
@@ -43,16 +47,31 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 
 ---
 
+## DualSense Direct Gyro Aim & Gyro Steering (`ps5-gta6-gyro.elf`)
+
+For DualSense controller players, `ps5-gta6-gyro.elf` provides:
+* **1:1 Direct Camera Gyro Aim:** Injects DualSense angular velocity directly into GTA VI's camera (`camLookAroundHelper::Update`) with zero right-stick emulation (Always-On or `L2` ADS-only).
+* **Vehicle Gyro Steering:** Tilting the DualSense steers vehicles smoothly (`leftStick.x`) whenever you are in a vehicle (`g_camGameplayDirector+0x0c1c`).
+* **Live Web UI (`http://<PS5-IP>:8098`):** Adjust Gyro Aim sensitivity, vertical ratio, yaw axis (Yaw / Roll / Combined), deadzone, axis inversion, and Gyro Steering settings in real time (saved to `/data/ps5-gta6-gyro.ini`).
+* **Clean Exit:** Hold **`L1 + R1 + Options`** for 1.5 seconds (or click **Stop & Unhook** in the Web UI) to restore GTA VI's original bytes.
+
+---
+
 ## Building from Source (WSL / Ubuntu)
 
 Prerequisites: `clang`, `lld`, `gcc`, `make`, `python3`, `git`, `unzip`, and [`ps5-payload-sdk`](https://github.com/ps5-payload-dev/sdk) installed at `/opt/ps5-payload-sdk`.
 
 ```bash
+# Mouse & Keyboard Bridge
 cd PS5-KBM-Bridge
 PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk KBM_SKIP_LAUNCHER=1 bash build_wsl.sh
+
+# DualSense Gyro Aim & Steering
+cd ../gyro
+PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk make clean all
 ```
 
-The compiled bridge ELF is written to `PS5-KBM-Bridge/out/etaHEN/payloads/ps5-kbm-bridge.elf`.
+The compiled ELFs are written to `PS5-KBM-Bridge/out/etaHEN/payloads/ps5-kbm-bridge.elf` and `gyro/ps5-gta6-gyro.elf`.
 
 ---
 
@@ -60,6 +79,7 @@ The compiled bridge ELF is written to `PS5-KBM-Bridge/out/etaHEN/payloads/ps5-kb
 
 * `PS5-KBM-Bridge/src/kbm_gta6_rawaim.c` / `.h` — Kernel/physical R/W attachment, code cave installer, lock-free delta producer, live-memory auto-layer detection, and clean unhook.
 * `PS5-KBM-Bridge/src/kbm_bridge.c` — Integrates raw mouse feeding on USB HID reports, centers virtual `rx/ry` when raw aim is active, and applies auto-layer switching.
+* `gyro/` — Standalone DualSense Direct 1:1 Gyro Aim & Vehicle Gyro Steering payload (`ps5_gta6_gyro.c`, `Makefile`).
 * `probe/` — Lightweight read-only PS5 memory probes (`probe.c`, `probe_kbm*.c`, `probe_veh.c`) used during reverse engineering.
 * `tools/unpack_fself.py` — Helper to unpack decrypted fSELF `eboot.bin` into an ELF for offline analysis.
 * `HANDOFF.md` — Full reverse-engineering notes, RVAs, memory layout, and cave disassembly for future updates.

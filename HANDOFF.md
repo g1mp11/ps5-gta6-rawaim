@@ -55,8 +55,18 @@ Unpacked from decrypted fSELF `eboot.bin` using `tools/unpack_fself.py` into `<r
 | `PROMPT_SRC1` / `PROMPT_SRC2` | `0x0d7b6674` / `0x0d7b6678` | Active prompt source (`0x00300f01` / `0x00301301`, `dev_idx=1`); PS5 UI has no PC icon atlas |
 
 ### Free Memory Used (Zero Conflicts)
-* **Code Cave:** `0x08f6a000 .. 0x08f6b000` (4 KiB all-zero `.text` padding; 178 bytes used). Completely disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`).
-* **Shared `.bss` State:** `0x0e7c2100` (`RawAimState`, 48 bytes, verified 0 RIP-relative xrefs in `.text`).
+* **Camera Code Cave:** `0x08f6a000 .. 0x08f6b000` (4 KiB all-zero `.text` padding; 178 bytes used). Completely disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`).
+* **Pad Hook Code Cave (`gyro`):** `0x08f6a200` (119 bytes, inside the same `0x08f6a000..0x08f6b000` padding).
+* **Shared `.bss` State:**
+  * `0x0e7c2100` (`RawAimState`, 48 bytes) & `0x0e7c2130` (`GyroPadState`, 44 bytes) — both inside the verified 0-xref `.bss` gap `0x0e7c20a8..0x0e7c217b`.
+
+### Verified `ScePadData` & `CPad::Update` (`0x084123fd`) Findings
+* GTA VI reads `ScePadData` via `call 0x08f67390` (`scePadReadState@plt`) at `0x084123fd` (`e8 8e 4f b5 00`) with DualSense motion sensors already active:
+  * `+0x00`: `buttons` (`uint32_t`), `+0x04`: `leftStick.x/y`, `+0x08`: `l2/r2`, `+0x4c`: `connected` (`uint8_t`)
+  * `+0x0c`: `quat` (`float[4]`, unit quaternion)
+  * `+0x1c`: `gravity / accel` (`float[3]`, ~1.0 G vector; `gravity[0]` = left/right tilt for steering)
+  * `+0x28`: `gyro / angularVelocity` (`float[3]`, rad/s: `[0]` pitch, `[1]` yaw, `[2]` roll)
+* **Pad Hook Cave (`0x08f6a200`, 119 bytes):** Preserves 16-byte stack alignment (`push rsi; push rdi; sub rsp, 8; call 0x8f67390; add rsp, 8; pop rdi; pop rsi`), uses integer-only registers (`rcx`/`rdx`, no XMM/YMM), snapshots `GyroPadState` to `0x0e7c2130`, and overrides `ScePadData.leftStick.x` when `steer_active != 0` and the physical left stick is centered (`104..152`).
 
 ---
 
@@ -190,10 +200,21 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 1. **Line endings:** Keep Unix LF on `build_wsl.sh` (`sed -i 's/\r$//' build_wsl.sh`).
 2. **Dead leads:** `0x4c1a370` & `0x4c1f610` are inactive cameras (`hit=0`); `CPad+0x1d4/1d8` are calibration bounds, not live sticks.
 3. **SDK extraction:** Extract `ps5-payload-sdk.zip` with `unzip` (never Python `zipfile`) to preserve symlinks.
+4. **`.bss` & Stack Alignment:** `0x0e7c2200` overlaps an active GTA VI `.bss` struct (verified via RIP-relative scan: `0x0e7c20a8..0x0e7c217b` is the safe 0-xref gap). Any cave calling `scePadReadState` (`0x8f67390`) must keep `rsp % 16 == 0` at `call` (e.g., `push rsi; push rdi; sub rsp, 8`).
 
 ---
 
 ## 5. Roadmap / TODO
+
+### Released in `v1.2.0`
+* **DualSense Direct 1:1 Gyro Aim & Vehicle Gyro Steering (`gyro/ps5_gta6_gyro.c`, `gyro/Makefile`):**
+  * Standalone `ps5-gta6-gyro.elf` hooking `0x084123fd -> 0x08f6a200` (`GyroPadState` at `0x0e7c2130`) + `0x04b97483 -> 0x08f6a000` (`RawAimState` at `0x0e7c2100`).
+  * Injects DualSense angular velocity directly into `camLookAroundHelper::Update` (Always-On or `L2` ADS-only) and steers vehicles via `leftStick.x` tilt when `g_camGameplayDirector+0x0c1c == 1`.
+  * Live Web UI on port `8098` (`/api/state`, `/api/set`, `/api/stop`) with `/data/ps5-gta6-gyro.ini` persistence and `L1 + R1 + Options` (1.5s) clean unhook.
+* **KBM Usability Fixes (`gta6.json`, `kbm_bridge.c`, `kbm_keys.c/.h`, `web/index.html`):**
+  * Added **`Focus Mode (L3+R3)`** action bound to **`V`** (`layer: "both"`), keeping `Touchpad` (`M`) free for the Map.
+  * Added **`F7` Minigame / Stick Mode** (and Web UI `/api/stick` button): pauses Raw Aim (`Mouse = Right Stick`) and forces `WASD = Left Stick` for car hotwiring, pool aiming, and fishing; pressing `F7` again restores 1:1 Raw Aim and Auto-Layer.
+  * Updated `gta6.json` tips and `README.md` with the in-game **Fishing Option 2** setting note.
 
 ### Released in `v1.1.0`
 * **Live-Memory Auto-Layer (`kbm_gta6_rawaim.c`, `kbm_engine.c/.h`, `kbm_bridge.c`):**

@@ -25,6 +25,7 @@
 #define KBM_KEY_UP    0x52
 #define KBM_KEY_LGUI  0xE3
 #define KBM_KEY_RGUI  0xE7
+#define KBM_KEY_F7   0x40
 #define KBM_KEY_F8   0x41
 #define KBM_KEY_F9   0x42
 #define KBM_KEY_F10  0x43
@@ -35,5 +36,5 @@
 const char *kbm_key_name(uint8_t code);
 /* Case-insensitive; returns 0 (NONE) for "" / "NONE", -1 if unknown. */
 int kbm_key_from_name(const char *name);
-/* Keys the user may not bind: F8 (manual start), F9 (pointer mode), F11 (settings page), F12 (stop). */
+/* Keys the user may not bind: F7 (stick/minigame mode), F8 (manual start), F9 (pointer mode), F10 (deadzone), F11 (settings page), F12 (stop). */
 int kbm_key_reserved(uint8_t code);

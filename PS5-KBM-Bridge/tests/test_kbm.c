@@ -25,7 +25,7 @@ static void test_keys(void) {
     assert(kbm_key_from_name("mouse2") == KBM_KEY_MOUSE2 && kbm_key_from_name("") == 0);
     assert(kbm_key_from_name("BOGUS") == -1);
     assert(!strcmp(kbm_key_name(0x2c), "SPACE"));
-    assert(kbm_key_reserved(KBM_KEY_F12) && kbm_key_reserved(KBM_KEY_F8) && kbm_key_reserved(KBM_KEY_F9) && kbm_key_reserved(KBM_KEY_F11) && kbm_key_reserved(KBM_KEY_F10));
+    assert(kbm_key_reserved(KBM_KEY_F7) && kbm_key_reserved(KBM_KEY_F12) && kbm_key_reserved(KBM_KEY_F8) && kbm_key_reserved(KBM_KEY_F9) && kbm_key_reserved(KBM_KEY_F11) && kbm_key_reserved(KBM_KEY_F10));
 }
 
 static void test_re2r_defaults(void) {
@@ -359,6 +359,10 @@ static void test_vehicle_layers(void) {
         KbmEngine s; kbm_init(&s); load_profile(&s, &c, "gta6");
         assert(s.map.layers == (KBM_LAYER_BIT(KBM_LAYER_VEHICLE) | KBM_LAYER_BIT(KBM_LAYER_BIKE) | KBM_LAYER_BIT(KBM_LAYER_AIR)));
         kb(&s, 0, 0x2c, 0); kbm_frame(&s, 1, &f); assert(f.buttons == KBM_BTN_CROSS);                  /* Space: jump */
+        kb(&s, 0, 0x19, 0); kbm_frame(&s, 1, &f); assert(f.buttons == (KBM_BTN_L3 | KBM_BTN_R3));      /* V: focus mode */
+        const KbmProfile *g6p = kbm_config_profile_c(&c, "gta6");
+        const KbmAction *g6f = kbm_profile_action((KbmProfile *)g6p, "focus");
+        assert(g6f && g6f->out == (KBM_BTN_L3 | KBM_BTN_R3));
         kb(&s, 0x02, 0, 0); kbm_frame(&s, 2, &f); assert(f.buttons == KBM_BTN_L3);               /* Shift: run */
         kb(&s, 0, 0, 0);
         kb(&s, 0, F, 0); kb(&s, 0, 0, 0); assert(s.layer == KBM_LAYER_VEHICLE);
