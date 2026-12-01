@@ -55,7 +55,7 @@ Unpacked from decrypted fSELF `eboot.bin` using `tools/unpack_fself.py` into `<r
 | `PROMPT_SRC1` / `PROMPT_SRC2` | `0x0d7b6674` / `0x0d7b6678` | Active prompt source (`0x00300f01` / `0x00301301`, `dev_idx=1`); PS5 UI has no PC icon atlas |
 
 ### Free Memory Used (Zero Conflicts)
-* **Camera Code Cave:** `0x08f6a000 .. 0x08f6b000` (4 KiB all-zero `.text` padding; 178 bytes used). Completely disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`).
+* **Camera Code Cave:** `0x08f6a000 .. 0x08f6b000` (4 KiB all-zero `.text` padding; 184 bytes used). Completely disjoint from `VI-Patch` (`0x8f692e0..0x8f69fe7`).
 * **Pad Hook Code Cave (`gyro`):** `0x08f6a200` (119 bytes, inside the same `0x08f6a000..0x08f6b000` padding).
 * **Shared `.bss` State:**
   * `0x0e7c2100` (`RawAimState`, 48 bytes) & `0x0e7c2130` (`GyroPadState`, 44 bytes) — both inside the verified 0-xref `.bss` gap `0x0e7c20a8..0x0e7c217b`.
@@ -76,7 +76,7 @@ Unpacked from decrypted fSELF `eboot.bin` using `tools/unpack_fself.py` into `<r
 ```c
 typedef struct {
     uint32_t magic;        /* +0x00: 0x52415736 ('RAW6') */
-    uint32_t enabled;      /* +0x04: 1 = active, 0 = sync only */
+    uint32_t enabled;      /* +0x04: 0 = sync only, 1 = active, 2 = active + hold look-around */
     float    total_yaw;    /* +0x08: producer cumulative rad */
     float    total_pitch;  /* +0x0c: producer cumulative rad */
     float    last_yaw;     /* +0x10: consumer last applied */
@@ -97,7 +97,7 @@ typedef struct {
   * `[rbx + 0x3c0]` (`float`): stick magnitude (`1.0f` when mouse moved so `[rbx+0x90]` & `[rbx+0x94]` update natively).
 * Multi-camera blend handling: during hipfire ↔ ADS (~0.5 s), both cameras update in the same frame (`g_camTimeMs`). Caching `frame_dyaw`/`frame_dpitch` keyed by `last_time == g_camTimeMs` ensures every camera updated in that frame receives the exact same delta.
 
-### Cave Assembly (`0x08f6a000`, 178 bytes)
+### Cave Assembly (`0x08f6a000`, 184 bytes)
 ```asm
 .intel_syntax noprefix
 .global _start
@@ -155,8 +155,11 @@ _start:
     vmovups xmm0, XMMWORD PTR [rbx]
     vaddps  xmm0, xmm0, xmm2
     vmovups XMMWORD PTR [rbx], xmm0
+    cmp     dword ptr [rax + 0x04], 2
+    je      .Lset_active
     vptest  xmm2, xmm2
     jz      .Lpop_rcx_done
+.Lset_active:
     mov     dword ptr [rbx + 0x3c0], 0x3f800000
 
 .Lpop_rcx_done:
@@ -231,8 +234,8 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
    * **Right-stick float hook:** `CPad::Update` stores the processed right stick at `0x08412d39` (`vmovlps [rbx+0x38], xmm8`) and `0x08412ded` (`vmovlps [rbx+0x40], xmm2`); reported static address `0x0e063668`. Instructions are confirmed in `eboot.elf`, runtime address is not. Could replace the `F7` Stick Mode for minigames, but it is a rate (not a delta), so verify 1:1 feel with a read-only probe first.
 1. **Extended Playtest Polish:**
    * Collect feedback from extended gameplay testing (foot/car/bike/air/map/weapon-wheel edge cases) and polish `gta6` bindings if needed.
-2. **Gentle Vehicle Follow-Cam Auto-Center (GTA V PC-Style):**
-   * Goal: soften high-speed auto-centering (`0x470e4a0` / `0x472e900` called at `0x4bd4bf4`) to feel like **GTA V PC** (light centering while driving, never fighting mouse look) rather than disabling it completely.
+2. **Gentle Vehicle Follow-Cam Auto-Center (Implemented):**
+   * In vehicles (`g_in_vehicle == 1`), `gta6_rawaim_update_active()` sets `RawAimState.enabled = 2` for `2.5s` (`GTA6_VEH_HOLD_NS`) after mouse movement (`g_last_mouse_ns`), keeping `[rbx+0x3c0] = 1.0f` so GTA VI's native follow-cam auto-align components (`+0xaf4` / `[comp+0x348]`) defer auto-centering while looking around and gently resume afterward (GTA V PC-style).
 3. **Future GTA VI Patch Porting:**
    * Unpack new `eboot.bin` with `tools/unpack_fself.py`.
    * Search `.text` for `c5 f8 10 43 30 c5 f8 59 03 c5 f8 11 03` (`camLookAroundHelper::Update` hook site).

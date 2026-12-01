@@ -14,7 +14,7 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 
 * **True 1:1 Raw Input:** Zero deadzone, zero stick acceleration, zero turn-speed cap in hipfire, weapon ADS, and vehicle cameras.
 * **Smooth Hipfire ↔ ADS Blending:** Shares the per-frame delta across blended cameras using the engine's camera timestamp (`0xe799610`) so entering or exiting ADS never stalls.
-* **No Walking Auto-Centering:** Injects directly into `camLookAroundHelper::Update` (`0x4b97483`) and signals look-around activity (`[rbx+0x3c0]`), so walking, ADS, and first-person follow-cam timers stay natively suppressed.
+* **No Fighting Auto-Centering (On-Foot & GTA V PC-Style in Vehicles):** Injects directly into `camLookAroundHelper::Update` (`0x4b97483`) and signals look-around activity (`[rbx+0x3c0]`), so walking/ADS/1st-person follow-cam timers stay natively suppressed; in vehicles, holds look-around active for 2.5s after mouse movement so the camera never fights mouse look and gently re-centers afterward like GTA V on PC.
 * **Live-Memory Auto-Layer Switching:** Automatically switches between **On-Foot**, **Vehicle** (preserving manual **`B`** bike/aircraft mode), and **Pause/Map Menu** (`WASD` = Left Stick) directly from GTA VI memory (`g_camGameplayDirector+0x0c1c`) without needing to press `F` (manual `F` mode-toggle is gated while auto-layer is active to prevent desyncs).
 * **Smart Mode Switching:**
   * Holding **`Tab` (`L1`)** temporarily hands control back to the virtual right stick for the weapon wheel.

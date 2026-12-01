@@ -11,6 +11,7 @@
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #include <sys/user.h>
+#include <time.h>
 #include <unistd.h>
 #include <ps5/kernel.h>
 
@@ -29,10 +30,11 @@ int sceKernelGetAppInfo(pid_t pid, void *info);
 #define GTA6_DIR_INVEH_OFF 0x0c1cull
 #define GTA6_MAGIC        0x52415736u /* 'RAW6' */
 #define GTA6_SENS_SCALE   0.00035
+#define GTA6_VEH_HOLD_NS  2500000000ull /* 2.5s GTA V PC-style follow-cam hold after mouse move */
 
 typedef struct {
     uint32_t magic;       /* +0x00: GTA6_MAGIC */
-    uint32_t enabled;     /* +0x04: 1 = apply deltas, 0 = sync only */
+    uint32_t enabled;     /* +0x04: 0 = sync only, 1 = active, 2 = active + hold look-around */
     float    total_yaw;   /* +0x08: producer cumulative rad */
     float    total_pitch; /* +0x0c: producer cumulative rad */
     float    last_yaw;    /* +0x10: consumer last applied */
@@ -53,22 +55,23 @@ static const uint8_t ORIG_BYTES[13] = {
 
 /* Assembled & verified at 0x8f6a000 -> state 0xe7c2100, camtime 0xe799610,
  * ret 0x4b97490 (camLookAroundHelper::Update). */
-static const uint8_t CAVE_BYTES[178] = {
+static const uint8_t CAVE_BYTES[184] = {
     0xc5, 0xf8, 0x10, 0x43, 0x30, 0xc5, 0xf8, 0x59, 0x03, 0xc5, 0xf8, 0x11,
     0x03, 0x50, 0x48, 0x8d, 0x05, 0xeb, 0x80, 0x85, 0x05, 0xff, 0x40, 0x18,
-    0x81, 0x38, 0x36, 0x57, 0x41, 0x52, 0x0f, 0x85, 0x88, 0x00, 0x00, 0x00,
+    0x81, 0x38, 0x36, 0x57, 0x41, 0x52, 0x0f, 0x85, 0x8e, 0x00, 0x00, 0x00,
     0x83, 0x78, 0x04, 0x00, 0x74, 0x22, 0x51, 0x8b, 0x48, 0x1c, 0x3b, 0x48,
     0x20, 0x74, 0x2e, 0x89, 0x48, 0x20, 0xc5, 0xfa, 0x7e, 0x40, 0x08, 0xc5,
     0xf9, 0xd6, 0x40, 0x10, 0xc5, 0xf8, 0x57, 0xc0, 0xc5, 0xf9, 0xd6, 0x40,
-    0x28, 0x59, 0xeb, 0x60, 0xc5, 0xfa, 0x7e, 0x40, 0x08, 0xc5, 0xf9, 0xd6,
+    0x28, 0x59, 0xeb, 0x66, 0xc5, 0xfa, 0x7e, 0x40, 0x08, 0xc5, 0xf9, 0xd6,
     0x40, 0x10, 0xc5, 0xf8, 0x57, 0xc0, 0xc5, 0xf9, 0xd6, 0x40, 0x28, 0xeb,
-    0x4b, 0x8b, 0x0d, 0xa9, 0xf5, 0x82, 0x05, 0x3b, 0x48, 0x24, 0x74, 0x1d,
+    0x51, 0x8b, 0x0d, 0xa9, 0xf5, 0x82, 0x05, 0x3b, 0x48, 0x24, 0x74, 0x1d,
     0x89, 0x48, 0x24, 0xc5, 0xfa, 0x7e, 0x40, 0x08, 0xc5, 0xfa, 0x7e, 0x48,
     0x10, 0xc5, 0xf8, 0x5c, 0xd1, 0xc5, 0xf9, 0xd6, 0x40, 0x10, 0xc5, 0xf9,
     0xd6, 0x50, 0x28, 0xeb, 0x05, 0xc5, 0xfa, 0x7e, 0x50, 0x28, 0xc5, 0xf8,
-    0x10, 0x03, 0xc5, 0xf8, 0x58, 0xc2, 0xc5, 0xf8, 0x11, 0x03, 0xc4, 0xe2,
-    0x79, 0x17, 0xd2, 0x74, 0x0a, 0xc7, 0x83, 0xc0, 0x03, 0x00, 0x00, 0x00,
-    0x00, 0x80, 0x3f, 0x59, 0x58, 0xe9, 0xde, 0xd3, 0xc2, 0xfb
+    0x10, 0x03, 0xc5, 0xf8, 0x58, 0xc2, 0xc5, 0xf8, 0x11, 0x03, 0x83, 0x78,
+    0x04, 0x02, 0x74, 0x07, 0xc4, 0xe2, 0x79, 0x17, 0xd2, 0x74, 0x0a, 0xc7,
+    0x83, 0xc0, 0x03, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f, 0x59, 0x58, 0xe9,
+    0xd8, 0xd3, 0xc2, 0xfb
 };
 
 static pthread_mutex_t g_raw_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -79,15 +82,23 @@ static uint64_t g_cr3  = 0;
 static int      g_attached = 0;
 static int      g_hook_live = 0;
 static int      g_active = 0;
+static uint32_t g_enabled_val = 0;
 static int      g_in_vehicle = 0;
 static int      g_in_menu = 0;
 static uint64_t g_last_attach_ns = 0;
 static uint64_t g_last_hit_poll_ns = 0;
 static uint64_t g_last_hit_change_ns = 0;
+static uint64_t g_last_mouse_ns = 0;
 static uint32_t g_last_hits = 0;
 static uint32_t g_reset_seq = 0;
 static double   g_acc_yaw = 0.0;
 static double   g_acc_pitch = 0.0;
+
+static uint64_t raw_mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 
 static int title_of(pid_t pid, char out[16]) {
     uint8_t info[0x100];
@@ -196,8 +207,10 @@ static void detach_locked(void) {
     g_attached = 0;
     g_hook_live = 0;
     g_active = 0;
+    g_enabled_val = 0;
     g_in_vehicle = 0;
     g_in_menu = 0;
+    g_last_mouse_ns = 0;
     g_pid = -1;
     g_base = 0;
     g_cr3 = 0;
@@ -280,9 +293,11 @@ static void try_attach_locked(uint64_t now_ns) {
     g_attached = 1;
     g_hook_live = 0;
     g_active = 0;
+    g_enabled_val = 0;
     g_last_hits = 0;
     g_last_hit_poll_ns = now_ns;
     g_last_hit_change_ns = 0;
+    g_last_mouse_ns = 0;
     RLOG("Attached pid=%d base=0x%llx cr3=0x%llx (reattach=%d)\n",
          (int)pid, (unsigned long long)base, (unsigned long long)cr3, already_patched);
 }
@@ -297,8 +312,9 @@ void gta6_rawaim_poll(uint64_t now_ns, int is_gta6_title) {
 #else
     pthread_mutex_lock(&g_raw_lock);
     if (!is_gta6_title) {
-        if (g_attached && g_active) {
+        if (g_attached && (g_active || g_enabled_val != 0)) {
             g_active = 0;
+            g_enabled_val = 0;
             set_enabled_locked(0);
         }
         g_hook_live = 0;
@@ -357,10 +373,20 @@ int gta6_rawaim_update_active(int is_gta6_title, int pointer_mode,
     pthread_mutex_lock(&g_raw_lock);
     int want = g_attached && g_hook_live && is_gta6_title &&
                !pointer_mode && !mouse_dpad && !calib_active && !l1_held && !stick_mode;
+    uint32_t want_en = 0u;
+    if (want) {
+        uint64_t now = raw_mono_ns();
+        int hold = g_in_vehicle && g_last_mouse_ns != 0 &&
+                   (now - g_last_mouse_ns) < GTA6_VEH_HOLD_NS;
+        want_en = hold ? 2u : 1u;
+    }
     if (want != g_active) {
         g_active = want;
         if (want) bump_reset_locked();
-        set_enabled_locked(want ? 1u : 0u);
+    }
+    if (want_en != g_enabled_val) {
+        g_enabled_val = want_en;
+        set_enabled_locked(want_en);
     }
     int res = g_active;
     pthread_mutex_unlock(&g_raw_lock);
@@ -420,6 +446,7 @@ void gta6_rawaim_feed(int dx, int dy, int sens, int yratio,
         return;
     }
 
+    g_last_mouse_ns = raw_mono_ns();
     if (sens < 1) sens = 1;
     if (sens > 50) sens = 50;
     if (yratio < 25) yratio = 25;
