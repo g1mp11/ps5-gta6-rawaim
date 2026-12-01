@@ -437,7 +437,6 @@ static void *inject_thread(void *unused) {
         int paused = g_paused;
         pthread_mutex_unlock(&g_lock);
         const uint64_t period = 1000000000ull / (uint64_t)hz;
-        if (!g_injection_enabled) { sleep_ns(16000000); next = mono_ns(); continue; }
         if (paused) {
             pthread_mutex_lock(&g_lock);
             int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
@@ -451,7 +450,7 @@ static void *inject_thread(void *unused) {
             pthread_mutex_lock(&g_lock);
             g_rt.gta6_rawaim = gta6_rawaim_status();
             pthread_mutex_unlock(&g_lock);
-            if (!was_paused) {
+            if (!was_paused && g_injection_enabled) {
                 was_paused = 1;
                 ScePadData neutral;
                 memset(&neutral, 0, sizeof(neutral));
@@ -465,6 +464,7 @@ static void *inject_thread(void *unused) {
             next = mono_ns();
             continue;
         }
+        if (!g_injection_enabled) { sleep_ns(16000000); next = mono_ns(); continue; }
         if (was_paused) {
             was_paused = 0;
             pthread_mutex_lock(&g_lock);
@@ -1538,9 +1538,10 @@ static void *watch_thread(void *unused) {
         if (g_pause_notify >= 0) {
             int on = g_pause_notify;
             g_pause_notify = -1;
-            if (on) NOTIFY("%s", kbm_tr("KBM: puente pausado (usa tu DualSense). F6 para reanudar",
-                                        "KBM: Bridge paused (DualSense ready). Press F6 to resume"));
-            else NOTIFY("%s", kbm_tr("KBM: puente reanudado", "KBM: Bridge resumed"));
+            if (on) NOTIFY("%s", kbm_tr("KBM: DualSense virtual desconectado — pulsa PS en tu DualSense. Apagalo y pulsa F6 para volver",
+                                        "KBM: Virtual DualSense disconnected — press PS on your DualSense. Turn it off & press F6 to resume"));
+            else NOTIFY("%s", kbm_tr("KBM: reconectando DualSense virtual...",
+                                        "KBM: reconnecting virtual DualSense..."));
         }
         if (dirty) save_config();
         if ((tick % 30) == 0) update_ip();
@@ -1655,6 +1656,18 @@ uint32_t kbm_bridge_idle_seconds(void) {
     return (uint32_t)((now - last) / 1000000000ull);
 }
 void kbm_bridge_enable_injection(void) { if (!KBM_DIAG_ONLY) g_injection_enabled = 1; }
+void kbm_bridge_disable_injection(void) { g_injection_enabled = 0; }
+int kbm_bridge_is_paused(void) {
+    pthread_mutex_lock(&g_lock);
+    int p = g_paused;
+    pthread_mutex_unlock(&g_lock);
+    return p;
+}
+void kbm_bridge_set_paused(int on) {
+    pthread_mutex_lock(&g_lock);
+    set_paused_locked(on ? 1 : 0, "vda");
+    pthread_mutex_unlock(&g_lock);
+}
 void kbm_bridge_set_vda(int created) {
     pthread_mutex_lock(&g_lock);
     g_rt.vda = created;

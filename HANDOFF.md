@@ -209,11 +209,11 @@ cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
 ### Released in `v1.2.0`
 * **DualSense Direct 1:1 Gyro Aim & Vehicle Gyro Steering (`gyro/ps5_gta6_gyro.c`, `gyro/Makefile`):**
   * Standalone `ps5-gta6-gyro.elf` hooking `0x084123fd -> 0x08f6a200` (`GyroPadState` at `0x0e7c2130`) + `0x04b97483 -> 0x08f6a000` (`RawAimState` at `0x0e7c2100`).
-  * Injects DualSense angular velocity directly into `camLookAroundHelper::Update` (Always-On or `L2` ADS-only) and steers vehicles via `leftStick.x` tilt when `g_camGameplayDirector+0x0c1c == 1`.
+  * Injects DualSense angular velocity directly into `camLookAroundHelper::Update` (Always-On or `L2` ADS-only), with configurable Vehicle Gyro Aim (`Off` by default so `L2` reverse doesn't trigger gyro, `R1 Drive-by Only`, or `Same as On-Foot`), and steers vehicles via `leftStick.x` tilt when `g_camGameplayDirector+0x0c1c == 1` with optional **Rotate Camera with Steering**.
   * Live Web UI on port `8098` (`/api/state`, `/api/set`, `/api/stop`) with `/data/ps5-gta6-gyro.ini` persistence and `L1 + R1 + Options` (1.5s) clean unhook.
 * **KBM Usability Fixes (`gta6.json`, `kbm_bridge.c`, `kbm_keys.c/.h`, `web/index.html`):**
   * Added **`Focus Mode (L3+R3)`** action bound to **`V`** (`layer: "both"`), keeping `Touchpad` (`M`) free for the Map.
-  * Added **`F6` Pause / Resume Bridge** (and Web UI `/api/pause` button): resets the virtual DualSense to neutral, suspends injection, and pauses Raw Aim so a DualSense can be used temporarily (e.g., flying missions) and resumed with zero camera snap.
+  * Added **`F6` Pause / Resume Bridge** (and Web UI `/api/pause` button): disables injection, deletes the virtual DualSense (`scePadVirtualDeviceDeleteDevice`) so a physical DualSense becomes the primary controller when turned on via PS button, and recreates/rebinds it on resume (after turning off the physical DualSense) with zero camera snap.
   * Added **`F7` Minigame / Stick Mode** (and Web UI `/api/stick` button): pauses Raw Aim (`Mouse = Right Stick`) and forces `WASD = Left Stick` for car hotwiring, pool aiming, fishing, and Chapter 1 pressure-washer (`L2+R2`); pressing `F7` again restores 1:1 Raw Aim and Auto-Layer.
   * Updated `gta6.json` tips and `README.md` with the in-game **Fishing Option 2** setting note.
 

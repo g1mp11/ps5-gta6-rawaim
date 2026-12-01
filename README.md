@@ -18,7 +18,7 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 * **Live-Memory Auto-Layer Switching:** Automatically switches between **On-Foot**, **Vehicle** (preserving manual **`B`** bike/aircraft mode), and **Pause/Map Menu** (`WASD` = Left Stick) directly from GTA VI memory (`g_camGameplayDirector+0x0c1c`) without needing to press `F` (manual `F` mode-toggle is gated while auto-layer is active to prevent desyncs).
 * **Smart Mode Switching:**
   * Holding **`Tab` (`L1`)** temporarily hands control back to the virtual right stick for the weapon wheel.
-  * Pressing **`F6` (Pause / Resume Bridge)** temporarily suspends KB+M injection (resetting all virtual buttons/sticks to neutral) and pauses Raw Aim so you can pick up a physical DualSense (e.g., for flying missions) without stopping the payload; press **`F6`** again to resume cleanly with zero camera snap.
+  * Pressing **`F6` (Pause / Resume Bridge)** disconnects (deletes) the virtual DualSense and pauses Raw Aim so you can press the PS button on a physical DualSense to take over (e.g., for flying missions) without stopping the payload; turn the physical DualSense off and press **`F6`** again to reconnect the virtual DualSense cleanly with zero camera snap.
   * Pressing **`F7` (Minigame / Stick Mode)** temporarily pauses Raw Aim and switches to virtual sticks (`Mouse` = Right Stick, `WASD` = Left Stick) for **car hotwiring**, **pool aiming**, **fishing** (set Fishing controls to **Option 2** in GTA VI Settings), and **Chapter 1 pressure-washer (`L2+R2`)**. Press **`F7`** again to return to 1:1 Raw Aim and Auto-Layer.
   * **`V`** is bound to **Focus Mode (`L3+R3`)** so **`M` (`Touchpad`)** stays free for the Map.
   * **`F11` (Pointer / Settings mode)** or opening the pause menu automatically pauses raw aim and resyncs cleanly on return with zero camera jump.
@@ -52,7 +52,8 @@ Instead of emulating a right analog stick (which suffers from Rockstar's deadzon
 
 For DualSense controller players, `ps5-gta6-gyro.elf` provides:
 * **1:1 Direct Camera Gyro Aim:** Injects DualSense angular velocity directly into GTA VI's camera (`camLookAroundHelper::Update`) with zero right-stick emulation (Always-On or `L2` ADS-only).
-* **Vehicle Gyro Steering:** Tilting the DualSense steers vehicles smoothly (`leftStick.x`) whenever you are in a vehicle (`g_camGameplayDirector+0x0c1c`).
+* **Vehicle Gyro Aim Modes:** Automatically disables gyro aim in vehicles by default (so `L2` braking/reversing never triggers gyro aim), or can be set to **R1 Drive-by Only** or **Same as On-Foot** in the Web UI.
+* **Vehicle Gyro Steering & Camera Follow:** Tilting the DualSense steers vehicles smoothly (`leftStick.x`) whenever you are in a vehicle (`g_camGameplayDirector+0x0c1c`), with an optional **Rotate Camera with Steering** toggle and strength slider.
 * **Live Web UI (`http://<PS5-IP>:8098`):** Adjust Gyro Aim sensitivity, vertical ratio, yaw axis (Yaw / Roll / Combined), deadzone, axis inversion, and Gyro Steering settings in real time (saved to `/data/ps5-gta6-gyro.ini`).
 * **Clean Exit:** Hold **`L1 + R1 + Options`** for 1.5 seconds (or click **Stop & Unhook** in the Web UI) to restore GTA VI's original bytes.
 

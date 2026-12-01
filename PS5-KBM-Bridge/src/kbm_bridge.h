@@ -17,6 +17,9 @@ uint32_t kbm_bridge_idle_seconds(void);
 /* Configured idle-exit limit in seconds; 0 = never exit on idle. */
 uint32_t kbm_bridge_idle_limit_s(void);
 void kbm_bridge_enable_injection(void);
+void kbm_bridge_disable_injection(void);
+int kbm_bridge_is_paused(void);
+void kbm_bridge_set_paused(int on);
 void kbm_bridge_set_vda(int created);
 /* Stops threads; hands the receiver back if release_on_exit. Blocks <= 3 s. */
 void kbm_bridge_shutdown(void);

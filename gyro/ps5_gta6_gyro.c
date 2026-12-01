@@ -113,32 +113,36 @@ static const uint8_t PAD_CAVE[119] = {
 };
 
 typedef struct {
-    int gyro_aim;     /* 0/1 */
-    int ads_only;     /* 0 = always on, 1 = only while L2 held */
-    int yaw_mode;     /* 0 = yaw (Y), 1 = roll (Z), 2 = combined (Y+Z) */
-    int gyro_sens;    /* 1..50 (10 = 1.0x) */
-    int gyro_yratio;  /* 25..200 % */
-    int gyro_dz;      /* 0..50 (*0.01 rad/s) */
-    int invert_x;     /* 0/1 */
-    int invert_y;     /* 0/1 */
-    int gyro_steer;   /* 0/1 */
-    int steer_sens;   /* 25..300 (100 = 1.0x) */
-    int steer_dz;     /* 0..30 (*0.01 G) */
-    int steer_invert; /* 0/1 */
+    int gyro_aim;       /* 0/1 */
+    int ads_only;       /* 0 = always on, 1 = only while L2 held */
+    int veh_aim;        /* 0 = off in vehicle, 1 = R1 drive-by only, 2 = same as on-foot */
+    int yaw_mode;       /* 0 = yaw (Y), 1 = roll (Z), 2 = combined (Y+Z) */
+    int gyro_sens;      /* 1..50 (10 = 1.0x) */
+    int gyro_yratio;    /* 25..200 % */
+    int gyro_dz;        /* 0..50 (*0.01 rad/s) */
+    int invert_x;       /* 0/1 */
+    int invert_y;       /* 0/1 */
+    int gyro_steer;     /* 0/1 */
+    int steer_sens;     /* 25..300 (100 = 1.0x) */
+    int steer_dz;       /* 0..30 (*0.01 G) */
+    int steer_invert;   /* 0/1 */
+    int steer_cam;      /* 0/1: rotate camera with gyro steering */
+    int steer_cam_sens; /* 10..200 (%) */
 } GyroConfig;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_stop = 0;
 static GyroConfig g_cfg = {
-    .gyro_aim = 1, .ads_only = 1, .yaw_mode = 2,
+    .gyro_aim = 1, .ads_only = 1, .veh_aim = 0, .yaw_mode = 2,
     .gyro_sens = 15, .gyro_yratio = 100, .gyro_dz = 2,
     .invert_x = 0, .invert_y = 0,
-    .gyro_steer = 1, .steer_sens = 160, .steer_dz = 5, .steer_invert = 0
+    .gyro_steer = 1, .steer_sens = 160, .steer_dz = 5, .steer_invert = 0,
+    .steer_cam = 0, .steer_cam_sens = 80
 };
 
 static pid_t    g_pid = -1;
 static uint64_t g_base = 0, g_dmap = 0, g_cr3 = 0;
-static int      g_attached = 0, g_hook_live = 0, g_aim_active = 0, g_in_vehicle = 0;
+static int      g_attached = 0, g_hook_live = 0, g_aim_active = 0, g_cam_active = 0, g_in_vehicle = 0;
 static uint32_t g_last_cam_hits = 0, g_reset_seq = 1;
 static uint64_t g_last_cam_change_ns = 0;
 static double   g_acc_yaw = 0.0, g_acc_pitch = 0.0;
@@ -165,18 +169,21 @@ static uint64_t mono_ns(void) {
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 static void cfg_clamp(GyroConfig *c) {
-    c->gyro_aim     = c->gyro_aim ? 1 : 0;
-    c->ads_only     = c->ads_only ? 1 : 0;
-    c->yaw_mode     = clampi(c->yaw_mode, 0, 2);
-    c->gyro_sens    = clampi(c->gyro_sens, 1, 50);
-    c->gyro_yratio  = clampi(c->gyro_yratio, 25, 200);
-    c->gyro_dz      = clampi(c->gyro_dz, 0, 50);
-    c->invert_x     = c->invert_x ? 1 : 0;
-    c->invert_y     = c->invert_y ? 1 : 0;
-    c->gyro_steer   = c->gyro_steer ? 1 : 0;
-    c->steer_sens   = clampi(c->steer_sens, 25, 300);
-    c->steer_dz     = clampi(c->steer_dz, 0, 30);
-    c->steer_invert = c->steer_invert ? 1 : 0;
+    c->gyro_aim       = c->gyro_aim ? 1 : 0;
+    c->ads_only       = c->ads_only ? 1 : 0;
+    c->veh_aim        = clampi(c->veh_aim, 0, 2);
+    c->yaw_mode       = clampi(c->yaw_mode, 0, 2);
+    c->gyro_sens      = clampi(c->gyro_sens, 1, 50);
+    c->gyro_yratio    = clampi(c->gyro_yratio, 25, 200);
+    c->gyro_dz        = clampi(c->gyro_dz, 0, 50);
+    c->invert_x       = c->invert_x ? 1 : 0;
+    c->invert_y       = c->invert_y ? 1 : 0;
+    c->gyro_steer     = c->gyro_steer ? 1 : 0;
+    c->steer_sens     = clampi(c->steer_sens, 25, 300);
+    c->steer_dz       = clampi(c->steer_dz, 0, 30);
+    c->steer_invert   = c->steer_invert ? 1 : 0;
+    c->steer_cam      = c->steer_cam ? 1 : 0;
+    c->steer_cam_sens = clampi(c->steer_cam_sens, 10, 200);
 }
 
 static void cfg_load(void) {
@@ -189,6 +196,7 @@ static void cfg_load(void) {
         if (sscanf(line, "%63[^=]=%d", k, &v) == 2) {
             if (!strcmp(k, "gyro_aim")) g_cfg.gyro_aim = v;
             else if (!strcmp(k, "ads_only")) g_cfg.ads_only = v;
+            else if (!strcmp(k, "veh_aim")) g_cfg.veh_aim = v;
             else if (!strcmp(k, "yaw_mode")) g_cfg.yaw_mode = v;
             else if (!strcmp(k, "gyro_sens")) g_cfg.gyro_sens = v;
             else if (!strcmp(k, "gyro_yratio")) g_cfg.gyro_yratio = v;
@@ -199,6 +207,8 @@ static void cfg_load(void) {
             else if (!strcmp(k, "steer_sens")) g_cfg.steer_sens = v;
             else if (!strcmp(k, "steer_dz")) g_cfg.steer_dz = v;
             else if (!strcmp(k, "steer_invert")) g_cfg.steer_invert = v;
+            else if (!strcmp(k, "steer_cam")) g_cfg.steer_cam = v;
+            else if (!strcmp(k, "steer_cam_sens")) g_cfg.steer_cam_sens = v;
         }
     }
     fclose(f);
@@ -209,12 +219,12 @@ static void cfg_save_locked(void) {
     FILE *f = fopen(GYRO_CFG_PATH, "w");
     if (!f) return;
     fprintf(f,
-        "gyro_aim=%d\nads_only=%d\nyaw_mode=%d\ngyro_sens=%d\ngyro_yratio=%d\n"
+        "gyro_aim=%d\nads_only=%d\nveh_aim=%d\nyaw_mode=%d\ngyro_sens=%d\ngyro_yratio=%d\n"
         "gyro_dz=%d\ninvert_x=%d\ninvert_y=%d\ngyro_steer=%d\nsteer_sens=%d\n"
-        "steer_dz=%d\nsteer_invert=%d\n",
-        g_cfg.gyro_aim, g_cfg.ads_only, g_cfg.yaw_mode, g_cfg.gyro_sens, g_cfg.gyro_yratio,
+        "steer_dz=%d\nsteer_invert=%d\nsteer_cam=%d\nsteer_cam_sens=%d\n",
+        g_cfg.gyro_aim, g_cfg.ads_only, g_cfg.veh_aim, g_cfg.yaw_mode, g_cfg.gyro_sens, g_cfg.gyro_yratio,
         g_cfg.gyro_dz, g_cfg.invert_x, g_cfg.invert_y, g_cfg.gyro_steer, g_cfg.steer_sens,
-        g_cfg.steer_dz, g_cfg.steer_invert);
+        g_cfg.steer_dz, g_cfg.steer_invert, g_cfg.steer_cam, g_cfg.steer_cam_sens);
     fclose(f);
 }
 
@@ -302,7 +312,7 @@ static int phys_rw(uint64_t va, void *buf, size_t len, int wr) {
 }
 
 static void detach_locked(void) {
-    g_attached = 0; g_hook_live = 0; g_aim_active = 0; g_in_vehicle = 0;
+    g_attached = 0; g_hook_live = 0; g_aim_active = 0; g_cam_active = 0; g_in_vehicle = 0;
     g_pid = -1; g_base = 0; g_cr3 = 0;
 }
 
@@ -361,7 +371,7 @@ static void try_attach_locked(void) {
         return;
     }
 
-    g_attached = 1; g_hook_live = 0; g_aim_active = 0; g_in_vehicle = 0;
+    g_attached = 1; g_hook_live = 0; g_aim_active = 0; g_cam_active = 0; g_in_vehicle = 0;
     g_last_cam_hits = 0; g_last_cam_change_ns = 0;
     notify("GTA VI Gyro attached! Web UI on port %d", GYRO_HTTP_PORT);
 }
@@ -395,6 +405,7 @@ static const char HTML_PAGE[] =
 "<div class='card'><h2>Gyro Aim (1:1 Direct Camera)</h2>"
 "<div class='row'><label>Enable Gyro Aim</label><input type='checkbox' id='gyro_aim'></div>"
 "<div class='row'><label>ADS Only (L2 held)</label><input type='checkbox' id='ads_only'></div>"
+"<div class='row'><label>Vehicle Gyro Aim</label><select id='veh_aim'><option value='0'>Off (Recommended)</option><option value='1'>R1 Drive-by Only</option><option value='2'>Same as On-Foot</option></select></div>"
 "<div class='row'><label>Yaw Axis</label><select id='yaw_mode'><option value='0'>Yaw (Y)</option><option value='1'>Roll (Z)</option><option value='2'>Combined (Y+Z)</option></select></div>"
 "<div class='row'><label>Sensitivity (<span id='v_sens'></span>)</label><input type='range' id='gyro_sens' min='1' max='50'></div>"
 "<div class='row'><label>Vertical % (<span id='v_yr'></span>)</label><input type='range' id='gyro_yratio' min='25' max='200'></div>"
@@ -404,10 +415,12 @@ static const char HTML_PAGE[] =
 "<div class='row'><label>Enable Gyro Steering</label><input type='checkbox' id='gyro_steer'></div>"
 "<div class='row'><label>Steering Sensitivity (<span id='v_ssens'></span>)</label><input type='range' id='steer_sens' min='25' max='300'></div>"
 "<div class='row'><label>Steering Deadzone (<span id='v_sdz'></span>)</label><input type='range' id='steer_dz' min='0' max='30'></div>"
-"<div class='row'><label>Invert Steering</label><input type='checkbox' id='steer_invert'></div></div>"
+"<div class='row'><label>Invert Steering</label><input type='checkbox' id='steer_invert'></div>"
+"<div class='row'><label>Rotate Camera with Steering</label><input type='checkbox' id='steer_cam'></div>"
+"<div class='row'><label>Camera Rotate Strength (<span id='v_scam'></span>)</label><input type='range' id='steer_cam_sens' min='10' max='200'></div></div>"
 "<div class='card row'><span>Hold <b>L1+R1+Options</b> (1.5s) or click:</span><button class='danger' id='stop'>Stop &amp; Unhook</button></div>"
 "<script>const $=id=>document.getElementById(id);"
-"const IDS=['gyro_aim','ads_only','yaw_mode','gyro_sens','gyro_yratio','gyro_dz','invert_x','invert_y','gyro_steer','steer_sens','steer_dz','steer_invert'];"
+"const IDS=['gyro_aim','ads_only','veh_aim','yaw_mode','gyro_sens','gyro_yratio','gyro_dz','invert_x','invert_y','gyro_steer','steer_sens','steer_dz','steer_invert','steer_cam','steer_cam_sens'];"
 "let busy=0;async function poll(){try{const r=await(await fetch('/api/state',{cache:'no-store'})).json();"
 "$('st').textContent=!r.attached?'Waiting for GTA VI':r.aim_active?'Gyro Aim ACTIVE':r.hook_live?'Attached (idle)':'Attached (menu)';"
 "$('st').style.color=r.aim_active?'#4ade80':r.attached?'#facc15':'';"
@@ -418,7 +431,7 @@ static const char HTML_PAGE[] =
 "if(!busy){IDS.forEach(k=>{const el=$(k);if(el.type==='checkbox')el.checked=!!r.cfg[k];else el.value=r.cfg[k];});"
 "$('v_sens').textContent=(r.cfg.gyro_sens/10).toFixed(1)+'x';$('v_yr').textContent=r.cfg.gyro_yratio+'%';"
 "$('v_gdz').textContent=(r.cfg.gyro_dz/100).toFixed(2);$('v_ssens').textContent=r.cfg.steer_sens+'%';"
-"$('v_sdz').textContent=(r.cfg.steer_dz/100).toFixed(2);}}catch(e){}}"
+"$('v_sdz').textContent=(r.cfg.steer_dz/100).toFixed(2);$('v_scam').textContent=r.cfg.steer_cam_sens+'%';}}catch(e){}}"
 "IDS.forEach(k=>{const el=$(k);const fn=async()=>{busy=1;const v=el.type==='checkbox'?(el.checked?1:0):el.value;"
 "await fetch(`/api/set?${k}=${v}`,{cache:'no-store'});busy=0;poll();};"
 "if(el.type==='range')el.oninput=fn;else el.onchange=fn;});"
@@ -462,20 +475,22 @@ static void handle_http(int fd) {
         int w = snprintf(body, sizeof body,
             "{\"attached\":%d,\"hook_live\":%d,\"aim_active\":%d,\"in_vehicle\":%d,"
             "\"gx\":%.3f,\"gy\":%.3f,\"gz\":%.3f,\"ax\":%.3f,\"ay\":%.3f,\"az\":%.3f,\"steer_lx\":%u,"
-            "\"cfg\":{\"gyro_aim\":%d,\"ads_only\":%d,\"yaw_mode\":%d,\"gyro_sens\":%d,\"gyro_yratio\":%d,"
-            "\"gyro_dz\":%d,\"invert_x\":%d,\"invert_y\":%d,\"gyro_steer\":%d,\"steer_sens\":%d,\"steer_dz\":%d,\"steer_invert\":%d}}",
+            "\"cfg\":{\"gyro_aim\":%d,\"ads_only\":%d,\"veh_aim\":%d,\"yaw_mode\":%d,\"gyro_sens\":%d,\"gyro_yratio\":%d,"
+            "\"gyro_dz\":%d,\"invert_x\":%d,\"invert_y\":%d,\"gyro_steer\":%d,\"steer_sens\":%d,\"steer_dz\":%d,\"steer_invert\":%d,"
+            "\"steer_cam\":%d,\"steer_cam_sens\":%d}}",
             g_attached, g_hook_live, g_aim_active, g_in_vehicle,
             g_live_gyro[0], g_live_gyro[1], g_live_gyro[2],
             g_live_grav[0], g_live_grav[1], g_live_grav[2], (unsigned)g_live_steer_lx,
-            g_cfg.gyro_aim, g_cfg.ads_only, g_cfg.yaw_mode, g_cfg.gyro_sens, g_cfg.gyro_yratio,
+            g_cfg.gyro_aim, g_cfg.ads_only, g_cfg.veh_aim, g_cfg.yaw_mode, g_cfg.gyro_sens, g_cfg.gyro_yratio,
             g_cfg.gyro_dz, g_cfg.invert_x, g_cfg.invert_y, g_cfg.gyro_steer, g_cfg.steer_sens,
-            g_cfg.steer_dz, g_cfg.steer_invert);
+            g_cfg.steer_dz, g_cfg.steer_invert, g_cfg.steer_cam, g_cfg.steer_cam_sens);
         pthread_mutex_unlock(&g_lock);
         rlen = w > 0 ? (size_t)w : 0;
     } else if (!strcmp(path, "/api/set") && qs) {
         pthread_mutex_lock(&g_lock);
         parse_qint(qs, "gyro_aim", &g_cfg.gyro_aim);
         parse_qint(qs, "ads_only", &g_cfg.ads_only);
+        parse_qint(qs, "veh_aim", &g_cfg.veh_aim);
         parse_qint(qs, "yaw_mode", &g_cfg.yaw_mode);
         parse_qint(qs, "gyro_sens", &g_cfg.gyro_sens);
         parse_qint(qs, "gyro_yratio", &g_cfg.gyro_yratio);
@@ -486,6 +501,8 @@ static void handle_http(int fd) {
         parse_qint(qs, "steer_sens", &g_cfg.steer_sens);
         parse_qint(qs, "steer_dz", &g_cfg.steer_dz);
         parse_qint(qs, "steer_invert", &g_cfg.steer_invert);
+        parse_qint(qs, "steer_cam", &g_cfg.steer_cam);
+        parse_qint(qs, "steer_cam_sens", &g_cfg.steer_cam_sens);
         cfg_clamp(&g_cfg);
         cfg_save_locked();
         pthread_mutex_unlock(&g_lock);
@@ -610,19 +627,51 @@ int main(void) {
         }
 
         int l1 = (ps.buttons & BTN_L1) != 0;
+        int r1 = (ps.buttons & BTN_R1) != 0;
         int l2 = (ps.buttons & BTN_L2) != 0;
-        int want_aim = g_cfg.gyro_aim && g_hook_live && !l1 && (!g_cfg.ads_only || l2);
-        if (want_aim != g_aim_active) {
-            g_aim_active = want_aim;
-            uint32_t en = want_aim ? 1u : 0u;
-            if (want_aim) {
+        int want_aim = 0;
+        if (g_cfg.gyro_aim && g_hook_live && !l1) {
+            if (g_in_vehicle) {
+                want_aim = (g_cfg.veh_aim == 1) ? r1
+                         : (g_cfg.veh_aim == 2) ? (!g_cfg.ads_only || l2) : 0;
+            } else {
+                want_aim = (!g_cfg.ads_only || l2);
+            }
+        }
+
+        int want_steer = g_cfg.gyro_steer && g_hook_live && g_in_vehicle;
+        uint32_t s_act = want_steer ? 1u : 0u;
+        uint8_t s_lx = 128;
+        float steer_norm = 0.0f;
+        if (want_steer) {
+            float tilt = ps.gravity[0];
+            float sdz = (float)g_cfg.steer_dz * 0.01f;
+            if (fabsf(tilt) < sdz) tilt = 0.0f;
+            else tilt -= (tilt > 0.0f ? sdz : -sdz);
+            float raw = (g_cfg.steer_invert ? tilt : -tilt) * ((float)g_cfg.steer_sens * 0.01f);
+            if (raw < -1.0f) raw = -1.0f;
+            if (raw > 1.0f) raw = 1.0f;
+            steer_norm = raw;
+            s_lx = (uint8_t)(128 + clampi((int)lroundf(raw * 127.0f), -127, 127));
+        }
+        g_live_steer_lx = s_lx;
+
+        int stick_centered = (ps.orig_lx >= 104 && ps.orig_lx <= 152);
+        int want_steer_cam = want_steer && g_cfg.steer_cam && !want_aim && stick_centered;
+        int want_cam = want_aim || want_steer_cam;
+        g_aim_active = want_aim;
+
+        if (want_cam != g_cam_active) {
+            g_cam_active = want_cam;
+            uint32_t en = want_cam ? 1u : 0u;
+            if (want_cam) {
                 g_reset_seq++;
                 phys_rw(g_base + GTA6_CAM_STATE_RVA + 0x1c, &g_reset_seq, sizeof g_reset_seq, 1);
             }
             phys_rw(g_base + GTA6_CAM_STATE_RVA + 0x04, &en, sizeof en, 1);
         }
 
-        if (g_aim_active) {
+        if (want_aim) {
             float yaw_rate = (g_cfg.yaw_mode == 0) ? ps.gyro[1]
                            : (g_cfg.yaw_mode == 1) ? ps.gyro[2]
                            : (ps.gyro[1] + ps.gyro[2]);
@@ -645,20 +694,17 @@ int main(void) {
             }
             float pair[2] = { (float)g_acc_yaw, (float)g_acc_pitch };
             phys_rw(g_base + GTA6_CAM_STATE_RVA + 0x08, pair, sizeof pair, 1);
+        } else if (want_steer_cam && steer_norm != 0.0f) {
+            g_acc_yaw += -(double)steer_norm * ((double)g_cfg.steer_cam_sens * 0.01) * 1.5 * dt;
+            if (fabs(g_acc_yaw) > 1000.0) {
+                g_acc_yaw = 0.0; g_acc_pitch = 0.0;
+                g_reset_seq++;
+                phys_rw(g_base + GTA6_CAM_STATE_RVA + 0x1c, &g_reset_seq, sizeof g_reset_seq, 1);
+            }
+            float pair[2] = { (float)g_acc_yaw, (float)g_acc_pitch };
+            phys_rw(g_base + GTA6_CAM_STATE_RVA + 0x08, pair, sizeof pair, 1);
         }
 
-        int want_steer = g_cfg.gyro_steer && g_hook_live && g_in_vehicle;
-        uint32_t s_act = want_steer ? 1u : 0u;
-        uint8_t s_lx = 128;
-        if (want_steer) {
-            float tilt = ps.gravity[0];
-            float sdz = (float)g_cfg.steer_dz * 0.01f;
-            if (fabsf(tilt) < sdz) tilt = 0.0f;
-            else tilt -= (tilt > 0.0f ? sdz : -sdz);
-            float val = (g_cfg.steer_invert ? tilt : -tilt) * ((float)g_cfg.steer_sens * 0.01f) * 127.0f;
-            s_lx = (uint8_t)(128 + clampi((int)lroundf(val), -127, 127));
-        }
-        g_live_steer_lx = s_lx;
         uint8_t steer_buf[5];
         memcpy(steer_buf, &s_act, 4);
         steer_buf[4] = s_lx;

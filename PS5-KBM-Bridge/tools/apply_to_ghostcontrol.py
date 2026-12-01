@@ -44,6 +44,11 @@ def patched_ghost_main(main: str) -> str:
     marker = '/* ── ugen detection ───────────────────────────────────────────────────── */'
     callback = '''/* PS5-KBM-Bridge integration: one virtual DualSense, two USB HID inputs. */
 static void kbm_forward(const ScePadData *pad) { inject_pad(0, pad); }
+static void klog_drain(void) {
+    pthread_mutex_lock(&g_klog_lock);
+    g_klog_qr = g_klog_qw;
+    pthread_mutex_unlock(&g_klog_lock);
+}
 
 '''
     main = replace_once(main, marker, callback + marker, 'gc_main.c')
@@ -92,7 +97,7 @@ static void kbm_forward(const ScePadData *pad) { inject_pad(0, pad); }
                   KBM_TAG ": move the mouse and press a key to start. F12 exits"));
 #endif
 
-    int vda_created = 0;
+    int vda_created = 0, ever_activated = 0;
     const char *stop_reason = "unknown";
     for (int tick = 0; ; tick++) {
         if (kbm_bridge_stop_requested()) { stop_reason = "F12 or web UI"; break; }
@@ -102,8 +107,20 @@ static void kbm_forward(const ScePadData *pad) { inject_pad(0, pad); }
             stop_reason = "idle limit reached (no keyboard/mouse input)";
             break;
         }
-        if (!KBM_DIAG_ONLY && !vda_created && kbm_bridge_activation_requested()) {
+        if (!KBM_DIAG_ONLY && vda_created && kbm_bridge_is_paused()) {
+            gp_log("KBM: paused; deleting virtual DualSense handle=0x%x\\n", (uint32_t)g_slots[0].handle);
+            kbm_bridge_disable_injection();
+            g_slots[0].vdi_ready = 0;
+            usleep(50000);
+            int d = scePadVirtualDeviceDeleteDevice(g_slots[0].handle);
+            gp_log("KBM: delete virtual device return 0x%08x\\n", (uint32_t)d);
+            g_slots[0].handle = -1;
+            vda_created = 0;
+            kbm_bridge_set_vda(0);
+        }
+        if (!KBM_DIAG_ONLY && !vda_created && !kbm_bridge_is_paused() && kbm_bridge_activation_requested()) {
             gp_log("KBM: activation; creating virtual DualSense\\n");
+            klog_drain();
             int32_t h = create_vda_for_slot(0);
             if (h >= 0) {
                 g_slots[0].handle = h;
@@ -111,11 +128,23 @@ static void kbm_forward(const ScePadData *pad) { inject_pad(0, pad); }
                 kbm_bridge_enable_injection();
                 kbm_bridge_set_vda(1);
                 vda_created = 1;
-                notify(kbm_tr(KBM_TAG ": DualSense activo. Ajustes: F11 o http://IP-PS5:8099",
-                                  KBM_TAG ": DualSense active. Settings: F11 or http://PS5-IP:8099"));
+                if (!ever_activated) {
+                    ever_activated = 1;
+                    notify(kbm_tr(KBM_TAG ": DualSense activo. Ajustes: F11 o http://IP-PS5:8099",
+                                      KBM_TAG ": DualSense active. Settings: F11 or http://PS5-IP:8099"));
+                } else {
+                    notify(kbm_tr(KBM_TAG ": DualSense virtual reconectado",
+                                      KBM_TAG ": Virtual DualSense reconnected"));
+                }
             } else {
                 gp_log("KBM: VDA create failed\\n");
-                break;
+                if (ever_activated) {
+                    kbm_bridge_set_paused(1);
+                    notify(kbm_tr(KBM_TAG ": No se pudo reconectar — apaga tu DualSense y pulsa F6",
+                                      KBM_TAG ": Reconnect failed — turn off your DualSense and press F6"));
+                } else {
+                    break;
+                }
             }
         }
         if ((tick % 300) == 0)
