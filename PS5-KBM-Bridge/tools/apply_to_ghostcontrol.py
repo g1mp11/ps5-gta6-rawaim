@@ -52,6 +52,24 @@ static void klog_drain(void) {
 
 '''
     main = replace_once(main, marker, callback + marker, 'gc_main.c')
+    # F6 needs the mbus id of the physical DualSense (DEVICE_ADDED with a battery, seen
+    # whenever it connects) to turn it off. Our own log lines end up in klog too: skip them.
+    main = replace_once(main, 'static void parse_klog_line(const char *line) {\n    if (!strstr(line, "DEVICE_ADDED"))        return;\n    if (!strstr(line, "subType:22"))          return;\n',
+                        'static volatile uint64_t g_kbm_phys_dev = 0;  /* physical DualSense (F6 turns it off) */\n'
+                        'static uint64_t parse_hex_str(const char *s);\n'
+                        'static void parse_klog_line(const char *line) {\n'
+                        '    if (strstr(line, "[GC]") || strstr(line, "payload.elf")) return;   /* our own echo */\n'
+                        '    if (!strstr(line, "DEVICE_ADDED"))        return;\n'
+                        '    if (strstr(line, "LOGIN MGR")) gp_log("klog: %.160s\\n", line);\n'
+                        '    if (!strstr(line, "subType:22"))          return;\n'
+                        '    if (strstr(line, "capabilityBattery:") && !strstr(line, "capabilityBattery:0")) {\n'
+                        '        const char *q = strstr(line, "DeviceId:0x");\n'
+                        '        if (!q) q = strstr(line, "deviceId=0x");\n'
+                        '        uint64_t pid = q ? parse_hex_str(q + 11) : 0;\n'
+                        '        if (pid) { g_kbm_phys_dev = pid; gp_log("klog: physical DualSense 0x%llx\\n", (unsigned long long)pid); }\n'
+                        '        return;\n'
+                        '    }\n', 'gc_main.c')
+
     # Never signal arbitrary PIDs from stale /data/ghostpad/gc_main.pid.
     old_start = main.find('    /* Kill previous instance */')
     old_end = main.find('    /* Init slots */', old_start)
@@ -117,6 +135,22 @@ static void klog_drain(void) {
             g_slots[0].handle = -1;
             vda_created = 0;
             kbm_bridge_set_vda(0);
+        }
+        /* F6 back to keyboard/mouse: GTA keeps the pad it has until it disappears, so
+         * turn the physical DualSense off first; the resume below recreates the virtual pad. */
+        if (!KBM_DIAG_ONLY && kbm_bridge_resume_take()) {
+            uint64_t phys = g_kbm_phys_dev;
+            if (phys) {
+                int dr = shellui_pad_disconnect_device(phys);
+                gp_log("KBM: F6 disconnect physical DualSense 0x%llx ret=%d\\n", (unsigned long long)phys, dr);
+                g_kbm_phys_dev = 0;               /* a new id comes with the next connection */
+                kbm_bridge_padoff_result(dr == 0 ? 1 : 2);
+                usleep(500000);
+            } else {
+                gp_log("KBM: F6 physical DualSense id unknown, not turned off\\n");
+                kbm_bridge_padoff_result(0);
+            }
+            kbm_bridge_set_paused(0);
         }
         if (!KBM_DIAG_ONLY && !vda_created && !kbm_bridge_is_paused() && kbm_bridge_activation_requested()) {
             gp_log("KBM: activation; creating virtual DualSense\\n");
