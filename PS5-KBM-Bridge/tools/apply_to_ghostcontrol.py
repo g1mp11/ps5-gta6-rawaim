@@ -44,7 +44,6 @@ def patched_ghost_main(main: str) -> str:
     marker = '/* ── ugen detection ───────────────────────────────────────────────────── */'
     callback = '''/* PS5-KBM-Bridge integration: one virtual DualSense, two USB HID inputs. */
 static void kbm_forward(const ScePadData *pad) { inject_pad(0, pad); }
-static uint64_t g_kbm_vda_dev = 0;   /* mbus device id of the virtual DualSense (F6 rebind) */
 static void klog_drain(void) {
     pthread_mutex_lock(&g_klog_lock);
     g_klog_qr = g_klog_qw;
@@ -53,6 +52,23 @@ static void klog_drain(void) {
 
 '''
     main = replace_once(main, marker, callback + marker, 'gc_main.c')
+    # F6 swap needs the mbus ids of both pads: the virtual one (created by us) and the
+    # physical DualSense (DEVICE_ADDED with a battery, seen when it connects after start).
+    main = replace_once(main, 'static void parse_klog_line(const char *line) {\n    if (!strstr(line, "DEVICE_ADDED"))        return;\n    if (!strstr(line, "subType:22"))          return;\n',
+                        'static uint64_t g_kbm_vda_dev = 0;            /* virtual DualSense (F6 swap) */\n'
+                        'static volatile uint64_t g_kbm_phys_dev = 0;  /* physical DualSense (F6 swap) */\n'
+                        'static uint64_t parse_hex_str(const char *s);\n'
+                        'static void parse_klog_line(const char *line) {\n'
+                        '    if (!strstr(line, "DEVICE_ADDED"))        return;\n'
+                        '    gp_log("klog: %.200s\\n", line);\n'
+                        '    if (!strstr(line, "subType:22"))          return;\n'
+                        '    if (strstr(line, "capabilityBattery:") && !strstr(line, "capabilityBattery:0")) {\n'
+                        '        const char *q = strstr(line, "DeviceId:0x");\n'
+                        '        if (!q) q = strstr(line, "deviceId=0x");\n'
+                        '        uint64_t pid = q ? parse_hex_str(q + 11) : 0;\n'
+                        '        if (pid) { g_kbm_phys_dev = pid; gp_log("klog: physical DualSense 0x%llx\\n", (unsigned long long)pid); }\n'
+                        '        return;\n'
+                        '    }\n', 'gc_main.c')
     main = replace_once(main, '        int br = shellui_pad_force_bind(dev_id, g_inject_uid);',
                         '        g_kbm_vda_dev = dev_id;\n'
                         '        int br = shellui_pad_force_bind(dev_id, g_inject_uid);', 'gc_main.c')
@@ -122,14 +138,27 @@ static void klog_drain(void) {
             vda_created = 0;
             kbm_bridge_set_vda(0);
         }
-        {   /* F6: move the virtual DualSense between Player 1 and user 2 */
+        {   /* F6: swap the pads between Player 1 and user 2. Moving a pad away makes
+             * GTA lose it, so it picks up the one left on Player 1. */
             int32_t rb_user;
             if (!KBM_DIAG_ONLY && kbm_bridge_rebind_take(&rb_user)) {
-                int32_t to = rb_user < 0 ? g_inject_uid : rb_user;
-                int br = (vda_created && g_kbm_vda_dev) ? shellui_pad_force_bind(g_kbm_vda_dev, to) : -1;
-                gp_log("KBM: F6 force_bind(0x%llx, 0x%08x) ret=%d\\n",
-                       (unsigned long long)g_kbm_vda_dev, (uint32_t)to, br);
-                kbm_bridge_rebind_done(br);
+                int to_pad = rb_user >= 0;
+                int32_t u2 = to_pad ? rb_user : kbm_bridge_second_user();
+                uint64_t phys = g_kbm_phys_dev;
+                int br = -1, bp = -2;
+                if (!vda_created || !g_kbm_vda_dev) {
+                    br = -1;
+                } else if (to_pad) {                       /* virtual away, physical to P1 */
+                    br = shellui_pad_force_bind(g_kbm_vda_dev, u2);
+                    if (phys) bp = shellui_pad_force_bind(phys, g_inject_uid);
+                } else {                                   /* physical away, virtual to P1 */
+                    if (phys && u2 >= 0) bp = shellui_pad_force_bind(phys, u2);
+                    br = shellui_pad_force_bind(g_kbm_vda_dev, g_inject_uid);
+                }
+                gp_log("KBM: F6 %s: virtual=0x%llx ret=%d physical=0x%llx ret=%d user2=0x%08x\\n",
+                       to_pad ? "to DualSense" : "to keyboard/mouse", (unsigned long long)g_kbm_vda_dev, br,
+                       (unsigned long long)phys, bp, (uint32_t)u2);
+                kbm_bridge_rebind_done(br, phys != 0);
             }
         }
         if (!KBM_DIAG_ONLY && !vda_created && !kbm_bridge_is_paused() && kbm_bridge_activation_requested()) {

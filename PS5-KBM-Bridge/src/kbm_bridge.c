@@ -472,12 +472,13 @@ int kbm_bridge_rebind_take(int32_t *user) {
     *user = g_rebind_user;
     return 1;
 }
-void kbm_bridge_rebind_done(int rc) {
+int32_t kbm_bridge_second_user(void) { return second_login_user(); }
+void kbm_bridge_rebind_done(int rc, int have_physical) {
     pthread_mutex_lock(&g_lock);
     if (rc == 0) {
         g_padthru = g_rebind_to_pad;
         kbm_reset_motion(&g_engine);
-        g_padthru_notify = g_padthru ? 1 : 0;
+        g_padthru_notify = !have_physical ? 5 : g_padthru ? 1 : 0;
     } else {
         g_padthru_notify = 4;
     }
@@ -1634,6 +1635,8 @@ static void *watch_thread(void *unused) {
             else if (n == 0) NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo", "KBM: keyboard/mouse in control"));
             else if (n == 2) NOTIFY("%s", kbm_tr("KBM: F6 necesita un segundo usuario/invitado conectado",
                                                  "KBM: F6 needs a second user/guest logged in"));
+            else if (n == 5) NOTIFY("%s", kbm_tr("KBM: no conozco tu DualSense. Apagalo y encendelo con el bridge activo, luego F6",
+                                                 "KBM: DualSense unknown. Turn it off and on while the bridge runs, then F6"));
             else NOTIFY("%s", kbm_tr("KBM: F6 fallo al cambiar el mando (ver log)",
                                      "KBM: F6 controller swap failed (see log)"));
         }
