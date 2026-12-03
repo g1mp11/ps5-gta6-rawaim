@@ -1,0 +1,40 @@
+# Builds ps5-kbm-bridge-rawaim.elf (HANDOFF.md section 4) and uploads it as an artifact.
+name: Build ELF
+
+on:
+  push:
+    branches: [main]
+    paths: ['PS5-KBM-Bridge/**', '.github/workflows/build-elf.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: PS5-KBM-Bridge
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchain (clang/lld 21) + PS5 payload SDK v0.50
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wget unzip make gcc python3 lsb-release software-properties-common gnupg
+          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+          sudo bash /tmp/llvm.sh 21
+          echo "/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
+          wget -q https://github.com/ps5-payload-dev/sdk/releases/download/v0.50/ps5-payload-sdk.zip -O /tmp/sdk.zip
+          sha256sum /tmp/sdk.zip
+          sudo unzip -q /tmp/sdk.zip -d /opt
+      - name: Build
+        env:
+          PS5_PAYLOAD_SDK: /opt/ps5-payload-sdk
+          KBM_SKIP_LAUNCHER: '1'
+        run: |
+          sed -i 's/\r$//' build_wsl.sh
+          bash build_wsl.sh
+          cp out/etaHEN/payloads/ps5-kbm-bridge.elf ../ps5-kbm-bridge-rawaim.elf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps5-kbm-bridge-rawaim
+          path: ps5-kbm-bridge-rawaim.elf
+          if-no-files-found: error
