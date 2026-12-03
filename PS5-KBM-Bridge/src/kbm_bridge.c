@@ -1556,17 +1556,18 @@ static void *watch_thread(void *unused) {
         if (g_padoff_notify >= 0) {
             int n = g_padoff_notify;
             g_padoff_notify = -1;
-            if (n == 0) NOTIFY("%s", kbm_tr("KBM: no conozco tu DualSense: apagalo vos una vez. Despues lo apaga F6",
-                                            "KBM: DualSense unknown: turn it off yourself once. After that F6 does it"));
-            else if (n == 2) NOTIFY("%s", kbm_tr("KBM: no pude apagar el DualSense (ver log)",
-                                                 "KBM: couldn't turn the DualSense off (see log)"));
+            if (n == 0 || n == 2) NOTIFY("%s", kbm_tr("KBM: no pude apagar el DualSense. Mantene PS 10 s para apagarlo",
+                                                      "KBM: couldn't turn the DualSense off. Hold its PS button for 10 s"));
+            else if (n == 3) NOTIFY("%s", kbm_tr("KBM: DualSense apagado. Teclado/mouse activo, F6 = DualSense",
+                                                 "KBM: DualSense turned off. Keyboard/mouse in control, F6 = DualSense"));
         }
         if (g_pause_notify >= 0) {
             int on = g_pause_notify;
             g_pause_notify = -1;
             if (on) NOTIFY("%s", kbm_tr("KBM: DualSense activo (pulsa PS si esta apagado). F6 = teclado/mouse",
                                         "KBM: DualSense in control (press PS if it's off). F6 = keyboard/mouse"));
-            else NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo", "KBM: keyboard/mouse in control"));
+            else NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo. F6 = DualSense",
+                                     "KBM: keyboard/mouse in control. F6 = DualSense"));
         }
         if (dirty) save_config();
         if ((tick % 30) == 0) update_ip();
