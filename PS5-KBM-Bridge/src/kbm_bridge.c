@@ -431,6 +431,9 @@ static int api_set_autostart(void *u, int on, char *msg, size_t n) {
 extern int32_t scePadGetHandle(int32_t userId, int32_t type, int32_t index);
 extern int32_t scePadReadState(int32_t handle, void *data);
 extern int32_t sceUserServiceGetForegroundUser(int32_t *userId);
+extern int32_t scePadOpen(int32_t userId, int32_t type, int32_t index, const void *param);
+extern int32_t scePadClose(int32_t handle);
+static int g_pt_opened = 0;   /* 1 = we opened the physical port and must close it */
 #define PT_MARKER 0.1234567f   /* quat.x stamped on the virtual pad while scanning */
 static int g_padthru = 0;                   /* guarded by g_lock */
 static volatile int g_padthru_notify = -1;  /* -1 none, 0 off, 1 on, 2 not found, 3 lost */
@@ -455,16 +458,19 @@ static int32_t pt_find_physical(void) {
     int32_t fg = -1;
     int frc = sceUserServiceGetForegroundUser(&fg);
     if (frc != 0 || fg < 0) { KLOG("PADTHRU: no foreground user rc=0x%x\n", (unsigned)frc); return -1; }
-    for (int idx = 0; idx < 4; ++idx) {
-        int32_t h = scePadGetHandle(fg, 0, idx);
-        if (h < 0) continue;
-        ScePadData d;
-        int rc = pt_read(h, &d);
-        KLOG("PADTHRU: user=0x%x idx=%d h=0x%x rc=0x%x conn=%u quat.x=%f\n",
-             (unsigned)fg, idx, (unsigned)h, (unsigned)rc, d.connected, (double)d.quat.x);
-        if (rc < 0 || !d.connected) continue;
-        if (d.quat.x == PT_MARKER) continue;   /* that's us */
-        return h;
+    for (int pass = 0; pass < 2; ++pass) {     /* 0: existing handles, 1: open the port ourselves */
+        for (int idx = 0; idx < 4; ++idx) {
+            int32_t h = pass ? scePadOpen(fg, 0, idx, NULL) : scePadGetHandle(fg, 0, idx);
+            KLOG("PADTHRU: pass=%d user=0x%x idx=%d h=0x%x\n", pass, (unsigned)fg, idx, (unsigned)h);
+            if (h < 0) continue;
+            for (int i = 0; i < 3; ++i) { g_inject(&mark); sleep_ns(8000000); }
+            ScePadData d;
+            int rc = pt_read(h, &d);
+            KLOG("PADTHRU:   rc=0x%x conn=%u quat=%f,%f,%f,%f\n", (unsigned)rc, d.connected,
+                 (double)d.quat.x, (double)d.quat.y, (double)d.quat.z, (double)d.quat.w);
+            if (rc >= 0 && d.connected && d.quat.x != PT_MARKER) { g_pt_opened = pass; return h; }
+            if (pass) scePadClose(h);
+        }
     }
     return -1;
 }
@@ -527,6 +533,7 @@ static void *inject_thread(void *unused) {
                 KLOG("PADTHRU: ON handle=0x%x\n", (unsigned)phys_h);
             }
         } else if (!want_thru && phys_h >= 0) {
+            if (g_pt_opened) { scePadClose(phys_h); g_pt_opened = 0; }
             phys_h = -1;
             pthread_mutex_lock(&g_lock);
             kbm_reset_motion(&g_engine);
@@ -547,6 +554,7 @@ static void *inject_thread(void *unused) {
             int rc = pt_read(phys_h, &pp);
             if (rc < 0 || !pp.connected) {
                 KLOG("PADTHRU: lost physical DualSense rc=0x%x\n", (unsigned)rc);
+                if (g_pt_opened) { scePadClose(phys_h); g_pt_opened = 0; }
                 phys_h = -1;
                 pthread_mutex_lock(&g_lock); g_padthru = 0; kbm_reset_motion(&g_engine); pthread_mutex_unlock(&g_lock);
                 g_padthru_notify = 3;
