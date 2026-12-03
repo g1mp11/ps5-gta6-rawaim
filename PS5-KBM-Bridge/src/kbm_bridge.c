@@ -430,7 +430,8 @@ static int api_set_autostart(void *u, int on, char *msg, size_t n) {
  * physical DualSense on Player 1). F6 -> keyboard/mouse: Ghostcontrol turns the
  * physical DualSense off (sceMbusDisconnectDevice) and only then the virtual pad is
  * created again, so GTA has to pick it up. A short PS press turns the DualSense on. */
-static volatile int g_resume_req = 0;       /* F6 while paused: 1 = Ghostcontrol should turn the pad off */
+static int g_vda_ever = 0;                   /* virtual DualSense created at least once (F6 needs it) */
+static volatile int g_resume_req = 0;      /* F6 while paused: 1 = Ghostcontrol should turn the pad off */
 static volatile int g_padoff_notify = -1;   /* -1 none, 0 unknown pad, 1 turned off, 2 failed */
 int kbm_bridge_resume_take(void) {
     if (!g_resume_req) return 0;
@@ -819,7 +820,8 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
         }
         if (f6 && !c->f6_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
-            if (!g_paused) set_paused_locked(1, "F6");      /* delete virtual pad: DualSense takes over */
+            if (!g_vda_ever) KLOG("F6 ignored: virtual DualSense not active yet\n");
+            else if (!g_paused) set_paused_locked(1, "F6");      /* delete virtual pad: DualSense takes over */
             else if (!g_resume_req) { g_resume_req = 1; KLOG("F6: turn DualSense off, then resume\n"); }
             pthread_mutex_unlock(&g_lock);
         }
@@ -1696,6 +1698,7 @@ void kbm_bridge_set_paused(int on) {
 void kbm_bridge_set_vda(int created) {
     pthread_mutex_lock(&g_lock);
     g_rt.vda = created;
+    if (created) g_vda_ever = 1;
     refresh_status_locked();
     pthread_mutex_unlock(&g_lock);
 }
