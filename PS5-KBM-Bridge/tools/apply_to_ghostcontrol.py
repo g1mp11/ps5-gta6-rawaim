@@ -44,6 +44,20 @@ def patched_ghost_main(main: str) -> str:
     marker = '/* ── ugen detection ───────────────────────────────────────────────────── */'
     callback = '''/* PS5-KBM-Bridge integration: one virtual DualSense, two USB HID inputs. */
 static void kbm_forward(const ScePadData *pad) { inject_pad(0, pad); }
+/* Turn off every pad SceShellUI sees on Player 1 (the virtual pad must not exist yet).
+ * The pad handle doubles as its mbus device id. -1 = lookup failed, else pads turned off. */
+int shellui_pad_user_handles(int32_t userId, int32_t *out, int max);
+static int kbm_pads_off_p1(void) {
+    int32_t hs[4];
+    int n = shellui_pad_user_handles(g_inject_uid, hs, 4);
+    int off = 0;
+    for (int i = 0; i < n; ++i) {
+        int d = shellui_pad_disconnect_device((uint64_t)(uint32_t)hs[i]);
+        gp_log("KBM: turn off pad 0x%x ret=%d\\n", (unsigned)hs[i], d);
+        if (d == 0) off++;
+    }
+    return n < 0 ? -1 : off;
+}
 static void klog_drain(void) {
     pthread_mutex_lock(&g_klog_lock);
     g_klog_qr = g_klog_qw;
@@ -146,14 +160,21 @@ static void klog_drain(void) {
                 g_kbm_phys_dev = 0;               /* a new id comes with the next connection */
                 kbm_bridge_padoff_result(dr == 0 ? 1 : 2);
                 usleep(500000);
-            } else {
-                gp_log("KBM: F6 physical DualSense id unknown, not turned off\\n");
-                kbm_bridge_padoff_result(0);
+            } else {                              /* id unknown: ask SceShellUI for Player 1's pads */
+                int k = kbm_pads_off_p1();
+                gp_log("KBM: F6 physical DualSense id unknown, turned off via SceShellUI: %d\\n", k);
+                kbm_bridge_padoff_result(k > 0 ? 1 : k == 0 ? 0 : 2);
+                if (k > 0) usleep(500000);
             }
             kbm_bridge_set_paused(0);
         }
         if (!KBM_DIAG_ONLY && !vda_created && !kbm_bridge_is_paused() && kbm_bridge_activation_requested()) {
             gp_log("KBM: activation; creating virtual DualSense\\n");
+            if (!ever_activated) {                /* a DualSense already on would keep GTA: turn it off */
+                int k = kbm_pads_off_p1();
+                gp_log("KBM: start: Player 1 pads turned off: %d\\n", k);
+                if (k > 0) usleep(500000);
+            }
             klog_drain();
             int32_t h = create_vda_for_slot(0);
             if (h >= 0) {
@@ -204,6 +225,57 @@ static void klog_drain(void) {
     return main[:a] + replacement + main[b:]
 
 
+SHELLUI_USER_HANDLES = r'''
+
+/* PS5-KBM-Bridge: pad handles SceShellUI holds for userId (standard port, idx 0..3).
+ * A physical pad's handle doubles as its mbus device id, so the bridge can turn a
+ * DualSense off that was already on before the payload started. -1 = lookup failed. */
+int
+shellui_pad_user_handles(int32_t userId, int32_t *out, int max)
+{
+    pid_t pids[16];
+    if (find_pids("SceShellUI", pids, 16) == 0) return -1;
+    pid_t target_pid = pids[0];
+    if (sys_ptrace(PT_ATTACH, target_pid, 0, 0) != 0) {
+        klog_printf("[Ghostpad] user_handles: PT_ATTACH failed errno=%d\n", errno);
+        return -1;
+    }
+    waitpid(target_pid, NULL, 0);
+    uint32_t libpad_h = 0;
+    get_lib(target_pid, "libScePad", &libpad_h);
+    intptr_t fn = libpad_h ? resolve_sym(target_pid, libpad_h, "scePadGetHandle") : 0;
+    intptr_t trap_mem = libpad_h ? kernel_dynlib_init_addr(target_pid, libpad_h) : 0;
+    if (!trap_mem && libpad_h) trap_mem = kernel_dynlib_fini_addr(target_pid, libpad_h);
+    int n = -1;
+    if (fn && trap_mem) {
+        kernel_set_vmem_protection(target_pid, trap_mem, 16, PROT_READ | PROT_WRITE | PROT_EXEC);
+        uint8_t int3 = 0xCC;
+        pt_io_write(target_pid, trap_mem, &int3, 1);
+        n = 0;
+        for (int idx = 0; idx < 4 && n < max; ++idx) {
+            int64_t h = pt_call(target_pid, fn, trap_mem, (uint64_t)(uint32_t)userId, 0, (uint64_t)idx, 0, 0, 0);
+            klog_printf("[Ghostpad] user_handles: scePadGetHandle(0x%x, 0, %d) -> 0x%llx\n",
+                        (uint32_t)userId, idx, (unsigned long long)h);
+            if ((int32_t)h >= 0) out[n++] = (int32_t)h;
+        }
+    } else {
+        klog_printf("[Ghostpad] user_handles: scePadGetHandle @ 0x%lx trap 0x%lx\n", fn, trap_mem);
+    }
+    sys_ptrace(PT_DETACH, target_pid, (caddr_t)1, 0);
+    return n;
+}
+'''
+
+
+def patched_shellui_pad(src: str) -> str:
+    if 'shellui_pad_user_handles' in src:
+        raise ValueError("shellui_pad.c already contains the KBM helper; refusing double patch")
+    for need in ('shellui_pad_force_bind(uint64_t virtualDeviceId, int32_t userId)', 'pt_call(pid_t pid', 'resolve_sym(pid_t pid'):
+        if need not in src:
+            raise ValueError(f"shellui_pad.c: '{need}' not found. Upstream may have changed.")
+    return src + SHELLUI_USER_HANDLES
+
+
 def patched_makefile(mk: str) -> str:
     mk = replace_once(mk, 'TARGET   := ghost-control-xbox-ps5.elf',
                       'TARGET   ?= ps5-kbm-bridge.elf', 'Makefile')
@@ -230,12 +302,16 @@ def main():
         ap.error(f"{payload} not found")
     gc = payload / 'gc_main.c'
     mf = payload / 'Makefile'
+    sp = payload / 'shellui_pad.c'
+    spb = sp.with_suffix('.c.kbm-backup')
     if args.reapply:
         gb, mb = gc.with_suffix('.c.kbm-backup'), mf.with_name('Makefile.kbm-backup')
         if not (gb.exists() and mb.exists()):
             print("ERROR: --reapply needs gc_main.c.kbm-backup and Makefile.kbm-backup", file=sys.stderr)
             return 1
         shutil.copy2(gb, gc); shutil.copy2(mb, mf); gb.unlink(); mb.unlink()
+        if spb.exists():
+            shutil.copy2(spb, sp); spb.unlink()
         for f in list(payload.glob('kbm_*')) + list(payload.glob('hid_boot.*')):
             f.unlink()
         for f in payload.glob('*.o'):
@@ -246,10 +322,11 @@ def main():
         old_mf = mf.read_text(encoding='utf-8')
         new_gc = patched_ghost_main(old_gc)
         new_mf = patched_makefile(old_mf)
+        new_sp = patched_shellui_pad(sp.read_text(encoding='utf-8'))
         for name in FILE_NAMES:
             if (payload / name).exists():
                 raise ValueError(f"{name}: already exists in upstream clone")
-        if (gc.with_suffix('.c.kbm-backup').exists() or mf.with_name('Makefile.kbm-backup').exists()):
+        if (gc.with_suffix('.c.kbm-backup').exists() or mf.with_name('Makefile.kbm-backup').exists() or spb.exists()):
             raise ValueError('existing KBM backups detected; refusing to overwrite')
     except (ValueError, OSError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -257,10 +334,12 @@ def main():
     # Only modify filesystem once all checks pass.
     shutil.copy2(gc, gc.with_suffix('.c.kbm-backup'))
     shutil.copy2(mf, mf.with_name('Makefile.kbm-backup'))
+    shutil.copy2(sp, spb)
     for name in FILE_NAMES:
         shutil.copy2(SRC / name, payload / name)
     gc.write_text(new_gc, encoding='utf-8')
     mf.write_text(new_mf, encoding='utf-8')
+    sp.write_text(new_sp, encoding='utf-8')
     print(f"KBM overlay applied to: {payload}")
     print("Build in WSL/Linux with: make -C payload clean all PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk")
     return 0
