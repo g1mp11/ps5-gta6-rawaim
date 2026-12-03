@@ -425,67 +425,65 @@ static int api_set_autostart(void *u, int on, char *msg, size_t n) {
     return rc;
 }
 
-/* ---------------------------------------------------------------- DualSense passthrough (F6) */
-/* The virtual DualSense stays Player 1; F6 only swaps its source between
- * keyboard/mouse and the physical DualSense (read via scePad, never opened). */
-extern int32_t scePadGetHandle(int32_t userId, int32_t type, int32_t index);
-extern int32_t scePadReadState(int32_t handle, void *data);
+/* ---------------------------------------------------------------- F6: controller swap */
+/* The physical DualSense stays on (Player 1). F6 moves the virtual DualSense to the
+ * second logged-in user, so GTA (reads Player 1 only) sees just the physical pad; F6
+ * again binds it back to Player 1 (last bound wins). Ghostcontrol does the binding
+ * (shellui_pad_force_bind) from its main loop: kbm_bridge_rebind_take/_done. */
 extern int32_t sceUserServiceGetForegroundUser(int32_t *userId);
-extern int32_t scePadOpen(int32_t userId, int32_t type, int32_t index, const void *param);
-extern int32_t scePadClose(int32_t handle);
 extern int32_t sceUserServiceGetLoginUserIdList(void *list);
-static int g_pt_opened = 0;   /* 1 = we opened the physical port and must close it */
-#define PT_MARKER 0.1234567f   /* quat.x stamped on the virtual pad while scanning */
-static int g_padthru = 0;                   /* guarded by g_lock */
-static volatile int g_padthru_notify = -1;  /* -1 none, 0 off, 1 on, 2 not found, 3 lost */
+static int g_padthru = 0;                   /* 1 = physical DualSense in control, guarded by g_lock */
+static volatile int g_padthru_notify = -1;  /* -1 none, 0 kbm, 1 pad, 2 no 2nd user, 4 bind failed */
+static volatile int g_rebind_pending = 0;   /* 0 idle, 1 requested, 2 taken by Ghostcontrol */
+static int32_t g_rebind_user = -1;          /* -1 = back to Player 1 */
+static int g_rebind_to_pad = 0;
 
-static int pt_read(int32_t h, ScePadData *d) {
-    uint8_t raw[256] __attribute__((aligned(16)));
-    memset(raw, 0, sizeof(raw));
-    int rc = scePadReadState(h, raw);
-    memcpy(d, raw, sizeof(*d));
-    return rc;
-}
-/* Find the physical DualSense of the foreground user, skipping our own virtual pad
- * (recognised by the marker it is currently sending). */
-static int32_t pt_find_physical(void) {
-    ScePadData mark;
-    memset(&mark, 0, sizeof(mark));
-    mark.leftStick.x = 128; mark.leftStick.y = 128;
-    mark.rightStick.x = 128; mark.rightStick.y = 128;
-    mark.quat.x = PT_MARKER; mark.quat.w = 1.0f;
-    mark.connected = 1;
-    for (int i = 0; i < 4; ++i) { g_inject(&mark); sleep_ns(16000000); }
-    /* every logged-in user: the physical DualSense may belong to Player 2 (so GTA keeps
-     * reading the virtual pad of Player 1); foreground user is tried last */
-    int32_t users[5]; int nu = 0;
-    int32_t fgu = -1;
-    sceUserServiceGetForegroundUser(&fgu);
+static int32_t second_login_user(void) {
+    int32_t fg = -1;
+    sceUserServiceGetForegroundUser(&fg);
     struct { int32_t id[4]; } lst;
     memset(&lst, 0xff, sizeof(lst));
-    int lrc = sceUserServiceGetLoginUserIdList((void *)&lst);
-    KLOG("PADTHRU: foreground=0x%x login list rc=0x%x %x %x %x %x\n", (unsigned)fgu, (unsigned)lrc,
+    int rc = sceUserServiceGetLoginUserIdList((void *)&lst);
+    KLOG("F6: foreground=0x%x login list rc=0x%x %x %x %x %x\n", (unsigned)fg, (unsigned)rc,
          (unsigned)lst.id[0], (unsigned)lst.id[1], (unsigned)lst.id[2], (unsigned)lst.id[3]);
+    if (rc != 0) return -1;
     for (int i = 0; i < 4; ++i)
-        if (lrc == 0 && lst.id[i] >= 0 && lst.id[i] != fgu) users[nu++] = lst.id[i];
-    if (fgu >= 0) users[nu++] = fgu;
-    for (int u = 0; u < nu; ++u)
-    for (int pass = 0; pass < 2; ++pass) {     /* 0: existing handles, 1: open the port ourselves */
-        int32_t fg = users[u];
-        for (int idx = 0; idx < 4; ++idx) {
-            int32_t h = pass ? scePadOpen(fg, 0, idx, NULL) : scePadGetHandle(fg, 0, idx);
-            KLOG("PADTHRU: pass=%d user=0x%x idx=%d h=0x%x\n", pass, (unsigned)fg, idx, (unsigned)h);
-            if (h < 0) continue;
-            for (int i = 0; i < 3; ++i) { g_inject(&mark); sleep_ns(8000000); }
-            ScePadData d;
-            int rc = pt_read(h, &d);
-            KLOG("PADTHRU:   rc=0x%x conn=%u quat=%f,%f,%f,%f\n", (unsigned)rc, d.connected,
-                 (double)d.quat.x, (double)d.quat.y, (double)d.quat.z, (double)d.quat.w);
-            if (rc >= 0 && d.connected && d.quat.x != PT_MARKER) { g_pt_opened = pass; return h; }
-            if (pass) scePadClose(h);
-        }
-    }
+        if (lst.id[i] >= 0 && lst.id[i] != fg) return lst.id[i];
     return -1;
+}
+static void f6_toggle(void) {   /* keyboard thread, lock NOT held */
+    if (g_rebind_pending) return;
+    pthread_mutex_lock(&g_lock);
+    int to_pad = !g_padthru;
+    pthread_mutex_unlock(&g_lock);
+    int32_t u = -1;
+    if (to_pad) {
+        u = second_login_user();
+        if (u < 0) { g_padthru_notify = 2; KLOG("F6: no second logged-in user\n"); return; }
+    }
+    g_rebind_user = u;
+    g_rebind_to_pad = to_pad;
+    g_rebind_pending = 1;
+    KLOG("F6: rebind virtual DualSense -> %s (0x%x)\n", to_pad ? "user 2" : "player 1", (unsigned)u);
+}
+int kbm_bridge_rebind_take(int32_t *user) {
+    if (g_rebind_pending != 1) return 0;
+    g_rebind_pending = 2;
+    *user = g_rebind_user;
+    return 1;
+}
+void kbm_bridge_rebind_done(int rc) {
+    pthread_mutex_lock(&g_lock);
+    if (rc == 0) {
+        g_padthru = g_rebind_to_pad;
+        kbm_reset_motion(&g_engine);
+        g_padthru_notify = g_padthru ? 1 : 0;
+    } else {
+        g_padthru_notify = 4;
+    }
+    pthread_mutex_unlock(&g_lock);
+    KLOG("F6: rebind rc=%d -> %s in control\n", rc, g_padthru ? "DualSense" : "keyboard/mouse");
+    g_rebind_pending = 0;
 }
 
 /* ---------------------------------------------------------------- injector */
@@ -530,32 +528,12 @@ static void *inject_thread(void *unused) {
         }
         if (!g_injection_enabled) { sleep_ns(16000000); next = mono_ns(); continue; }
 
-        /* F6: physical DualSense drives the virtual one */
-        static int32_t phys_h = -1;
+        /* F6 swap: the virtual DualSense sits on user 2, the physical pad drives GTA.
+         * Keep the virtual pad neutral and raw aim off until F6 brings it back. */
         pthread_mutex_lock(&g_lock);
-        int want_thru = g_padthru;
+        int pad_mode = g_padthru;
         pthread_mutex_unlock(&g_lock);
-        if (want_thru && phys_h < 0) {
-            phys_h = pt_find_physical();
-            if (phys_h < 0) {
-                pthread_mutex_lock(&g_lock); g_padthru = 0; pthread_mutex_unlock(&g_lock);
-                g_padthru_notify = 2;
-                KLOG("PADTHRU: no physical DualSense found\n");
-            } else {
-                g_padthru_notify = 1;
-                KLOG("PADTHRU: ON handle=0x%x\n", (unsigned)phys_h);
-            }
-        } else if (!want_thru && phys_h >= 0) {
-            if (g_pt_opened) { scePadClose(phys_h); g_pt_opened = 0; }
-            phys_h = -1;
-            pthread_mutex_lock(&g_lock);
-            kbm_reset_motion(&g_engine);
-            g_pending_evt_ns = 0;
-            pthread_mutex_unlock(&g_lock);
-            g_padthru_notify = 0;
-            KLOG("PADTHRU: off\n");
-        }
-        if (phys_h >= 0) {
+        if (pad_mode) {
             pthread_mutex_lock(&g_lock);
             int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
             int ptr_mode = g_engine.pointer_mode, mdpad = g_engine.map.mouse_dpad, calib = g_engine.calib_active;
@@ -563,22 +541,16 @@ static void *inject_thread(void *unused) {
             gta6_rawaim_poll(mono_ns(), is_gta6);
             gta6_rawaim_update_active(is_gta6, ptr_mode, mdpad, calib, 1, 1);   /* raw aim off */
             g_raw_active = 0;
-            ScePadData pp;
-            int rc = pt_read(phys_h, &pp);
-            if (rc < 0 || !pp.connected) {
-                KLOG("PADTHRU: lost physical DualSense rc=0x%x\n", (unsigned)rc);
-                if (g_pt_opened) { scePadClose(phys_h); g_pt_opened = 0; }
-                phys_h = -1;
-                pthread_mutex_lock(&g_lock); g_padthru = 0; kbm_reset_motion(&g_engine); pthread_mutex_unlock(&g_lock);
-                g_padthru_notify = 3;
-                continue;
-            }
-            pp.connected = 1;
-            g_inject(&pp);
-            next += period;
-            uint64_t tn = mono_ns();
-            if (next > tn) sleep_ns(next - tn);
-            else next = tn;
+            ScePadData neutral;
+            memset(&neutral, 0, sizeof(neutral));
+            neutral.leftStick.x = 128; neutral.leftStick.y = 128;
+            neutral.rightStick.x = 128; neutral.rightStick.y = 128;
+            neutral.quat.w = 1.0f;
+            neutral.connected = 1;
+            g_inject(&neutral);
+            was_paused = 1;            /* reset motion when keyboard/mouse take over again */
+            sleep_ns(16000000);
+            next = mono_ns();
             continue;
         }
 
@@ -920,9 +892,10 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
         }
         if (f6 && !c->f6_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
-            if (g_paused) set_paused_locked(0, "F6");          /* old full pause (web UI) -> resume */
-            else { g_padthru = !g_padthru; KLOG("F6: DualSense passthrough %s requested\n", g_padthru ? "ON" : "off"); }
+            int was_p = g_paused;
+            if (was_p) set_paused_locked(0, "F6");          /* old full pause (web UI) -> resume */
             pthread_mutex_unlock(&g_lock);
+            if (!was_p) f6_toggle();
         }
         if (f7 && !c->f7_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
@@ -1659,10 +1632,10 @@ static void *watch_thread(void *unused) {
             if (n == 1) NOTIFY("%s", kbm_tr("KBM: DualSense activo (F6 para volver a teclado/mouse)",
                                             "KBM: DualSense in control (F6 to return to keyboard/mouse)"));
             else if (n == 0) NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo", "KBM: keyboard/mouse in control"));
-            else if (n == 2) NOTIFY("%s", kbm_tr("KBM: no encuentro tu DualSense. Encendelo (PS) y pulsa F6",
-                                                 "KBM: no DualSense found. Turn it on (PS) and press F6"));
-            else NOTIFY("%s", kbm_tr("KBM: DualSense perdido, teclado/mouse activo",
-                                     "KBM: DualSense lost, keyboard/mouse in control"));
+            else if (n == 2) NOTIFY("%s", kbm_tr("KBM: F6 necesita un segundo usuario/invitado conectado",
+                                                 "KBM: F6 needs a second user/guest logged in"));
+            else NOTIFY("%s", kbm_tr("KBM: F6 fallo al cambiar el mando (ver log)",
+                                     "KBM: F6 controller swap failed (see log)"));
         }
         if (g_pause_notify >= 0) {
             int on = g_pause_notify;
@@ -1800,6 +1773,7 @@ void kbm_bridge_set_paused(int on) {
 void kbm_bridge_set_vda(int created) {
     pthread_mutex_lock(&g_lock);
     g_rt.vda = created;
+    if (!created) g_padthru = 0;   /* a new virtual pad is bound to Player 1 again */
     refresh_status_locked();
     pthread_mutex_unlock(&g_lock);
 }

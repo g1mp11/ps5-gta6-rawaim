@@ -44,6 +44,7 @@ def patched_ghost_main(main: str) -> str:
     marker = '/* ── ugen detection ───────────────────────────────────────────────────── */'
     callback = '''/* PS5-KBM-Bridge integration: one virtual DualSense, two USB HID inputs. */
 static void kbm_forward(const ScePadData *pad) { inject_pad(0, pad); }
+static uint64_t g_kbm_vda_dev = 0;   /* mbus device id of the virtual DualSense (F6 rebind) */
 static void klog_drain(void) {
     pthread_mutex_lock(&g_klog_lock);
     g_klog_qr = g_klog_qw;
@@ -52,6 +53,9 @@ static void klog_drain(void) {
 
 '''
     main = replace_once(main, marker, callback + marker, 'gc_main.c')
+    main = replace_once(main, '        int br = shellui_pad_force_bind(dev_id, g_inject_uid);',
+                        '        g_kbm_vda_dev = dev_id;\n'
+                        '        int br = shellui_pad_force_bind(dev_id, g_inject_uid);', 'gc_main.c')
     # Never signal arbitrary PIDs from stale /data/ghostpad/gc_main.pid.
     old_start = main.find('    /* Kill previous instance */')
     old_end = main.find('    /* Init slots */', old_start)
@@ -117,6 +121,16 @@ static void klog_drain(void) {
             g_slots[0].handle = -1;
             vda_created = 0;
             kbm_bridge_set_vda(0);
+        }
+        {   /* F6: move the virtual DualSense between Player 1 and user 2 */
+            int32_t rb_user;
+            if (!KBM_DIAG_ONLY && kbm_bridge_rebind_take(&rb_user)) {
+                int32_t to = rb_user < 0 ? g_inject_uid : rb_user;
+                int br = (vda_created && g_kbm_vda_dev) ? shellui_pad_force_bind(g_kbm_vda_dev, to) : -1;
+                gp_log("KBM: F6 force_bind(0x%llx, 0x%08x) ret=%d\\n",
+                       (unsigned long long)g_kbm_vda_dev, (uint32_t)to, br);
+                kbm_bridge_rebind_done(br);
+            }
         }
         if (!KBM_DIAG_ONLY && !vda_created && !kbm_bridge_is_paused() && kbm_bridge_activation_requested()) {
             gp_log("KBM: activation; creating virtual DualSense\\n");

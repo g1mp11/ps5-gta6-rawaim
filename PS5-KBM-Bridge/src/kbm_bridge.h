@@ -21,6 +21,10 @@ void kbm_bridge_disable_injection(void);
 int kbm_bridge_is_paused(void);
 void kbm_bridge_set_paused(int on);
 void kbm_bridge_set_vda(int created);
+/* F6 controller swap: Ghostcontrol polls for a pending rebind of the virtual
+ * DualSense (*user = -1: back to Player 1) and reports force_bind's result. */
+int kbm_bridge_rebind_take(int32_t *user);
+void kbm_bridge_rebind_done(int rc);
 /* Stops threads; hands the receiver back if release_on_exit. Blocks <= 3 s. */
 void kbm_bridge_shutdown(void);
 /* Pick the Spanish or English text for user-facing messages. */

@@ -5,6 +5,9 @@ from apply_to_ghostcontrol import patched_ghost_main, patched_makefile
 sample = '''#include "controller_xbox.h"
 static void inject_pad(int slot, const ScePadData *pad) { uint32_t n=0; if ((n % 600) == 0) {} (void)slot; (void)pad; }
 /* ── ugen detection ───────────────────────────────────────────────────── */
+static int32_t create_vda_for_slot(int slot) {
+        int br = shellui_pad_force_bind(dev_id, g_inject_uid);
+}
 int main(void) {
     /* Clean up any orphaned VDA devices */
     for (int dh=0; dh<64; dh++) { scePadVirtualDeviceDeleteDevice(dh); }
@@ -38,5 +41,6 @@ assert 'idle_lim && kbm_bridge_idle_seconds() >= idle_lim' in patched
 assert 'kbm_bridge_start(kbm_forward, notify)' in patched and 'kbm_bridge_set_vda(1)' in patched
 assert 'kbm_bridge_is_paused()' in patched and 'kbm_bridge_disable_injection()' in patched and 'klog_drain()' in patched
 assert '(n % 15000)' in patched
+assert 'g_kbm_vda_dev = dev_id;' in patched and 'kbm_bridge_rebind_take(&rb_user)' in patched
 assert '-lSceSystemService' in mk and 'kbm_http.c' in mk
 print('PASS: local Ghostcontrol patch anchors')
