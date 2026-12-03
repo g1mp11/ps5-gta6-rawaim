@@ -433,6 +433,7 @@ extern int32_t scePadReadState(int32_t handle, void *data);
 extern int32_t sceUserServiceGetForegroundUser(int32_t *userId);
 extern int32_t scePadOpen(int32_t userId, int32_t type, int32_t index, const void *param);
 extern int32_t scePadClose(int32_t handle);
+extern int32_t sceUserServiceGetLoginUserIdList(void *list);
 static int g_pt_opened = 0;   /* 1 = we opened the physical port and must close it */
 #define PT_MARKER 0.1234567f   /* quat.x stamped on the virtual pad while scanning */
 static int g_padthru = 0;                   /* guarded by g_lock */
@@ -455,10 +456,22 @@ static int32_t pt_find_physical(void) {
     mark.quat.x = PT_MARKER; mark.quat.w = 1.0f;
     mark.connected = 1;
     for (int i = 0; i < 4; ++i) { g_inject(&mark); sleep_ns(16000000); }
-    int32_t fg = -1;
-    int frc = sceUserServiceGetForegroundUser(&fg);
-    if (frc != 0 || fg < 0) { KLOG("PADTHRU: no foreground user rc=0x%x\n", (unsigned)frc); return -1; }
+    /* every logged-in user: the physical DualSense may belong to Player 2 (so GTA keeps
+     * reading the virtual pad of Player 1); foreground user is tried last */
+    int32_t users[5]; int nu = 0;
+    int32_t fgu = -1;
+    sceUserServiceGetForegroundUser(&fgu);
+    struct { int32_t id[4]; } lst;
+    memset(&lst, 0xff, sizeof(lst));
+    int lrc = sceUserServiceGetLoginUserIdList((void *)&lst);
+    KLOG("PADTHRU: foreground=0x%x login list rc=0x%x %x %x %x %x\n", (unsigned)fgu, (unsigned)lrc,
+         (unsigned)lst.id[0], (unsigned)lst.id[1], (unsigned)lst.id[2], (unsigned)lst.id[3]);
+    for (int i = 0; i < 4; ++i)
+        if (lrc == 0 && lst.id[i] >= 0 && lst.id[i] != fgu) users[nu++] = lst.id[i];
+    if (fgu >= 0) users[nu++] = fgu;
+    for (int u = 0; u < nu; ++u)
     for (int pass = 0; pass < 2; ++pass) {     /* 0: existing handles, 1: open the port ourselves */
+        int32_t fg = users[u];
         for (int idx = 0; idx < 4; ++idx) {
             int32_t h = pass ? scePadOpen(fg, 0, idx, NULL) : scePadGetHandle(fg, 0, idx);
             KLOG("PADTHRU: pass=%d user=0x%x idx=%d h=0x%x\n", pass, (unsigned)fg, idx, (unsigned)h);
