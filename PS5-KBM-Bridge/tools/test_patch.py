@@ -48,6 +48,6 @@ assert patched.index('kbm_pads_off_p1();') < patched.index('create_vda_for_slot(
 sp = patched_shellui_pad('static intptr_t\nresolve_sym(pid_t pid, uint32_t h, const char *s) { return 0; }\n'
                          'static int64_t\npt_call(pid_t pid, intptr_t fn) { return 0; }\n'
                          'int\nshellui_pad_force_bind(uint64_t virtualDeviceId, int32_t userId) { return 0; }\n')
-assert 'shellui_pad_user_handles(int32_t userId' in sp
+assert 'shellui_pad_disconnect_all_ds(uint64_t *last)' in sp
 assert '-lSceSystemService' in mk and 'kbm_http.c' in mk
 print('PASS: local Ghostcontrol patch anchors')
