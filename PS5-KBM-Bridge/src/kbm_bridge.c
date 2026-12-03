@@ -425,6 +425,50 @@ static int api_set_autostart(void *u, int on, char *msg, size_t n) {
     return rc;
 }
 
+/* ---------------------------------------------------------------- DualSense passthrough (F6) */
+/* The virtual DualSense stays Player 1; F6 only swaps its source between
+ * keyboard/mouse and the physical DualSense (read via scePad, never opened). */
+extern int32_t scePadGetHandle(int32_t userId, int32_t type, int32_t index);
+extern int32_t scePadReadState(int32_t handle, void *data);
+extern int32_t sceUserServiceGetForegroundUser(int32_t *userId);
+#define PT_MARKER 0.1234567f   /* quat.x stamped on the virtual pad while scanning */
+static int g_padthru = 0;                   /* guarded by g_lock */
+static volatile int g_padthru_notify = -1;  /* -1 none, 0 off, 1 on, 2 not found, 3 lost */
+
+static int pt_read(int32_t h, ScePadData *d) {
+    uint8_t raw[256] __attribute__((aligned(16)));
+    memset(raw, 0, sizeof(raw));
+    int rc = scePadReadState(h, raw);
+    memcpy(d, raw, sizeof(*d));
+    return rc;
+}
+/* Find the physical DualSense of the foreground user, skipping our own virtual pad
+ * (recognised by the marker it is currently sending). */
+static int32_t pt_find_physical(void) {
+    ScePadData mark;
+    memset(&mark, 0, sizeof(mark));
+    mark.leftStick.x = 128; mark.leftStick.y = 128;
+    mark.rightStick.x = 128; mark.rightStick.y = 128;
+    mark.quat.x = PT_MARKER; mark.quat.w = 1.0f;
+    mark.connected = 1;
+    for (int i = 0; i < 4; ++i) { g_inject(&mark); sleep_ns(16000000); }
+    int32_t fg = -1;
+    int frc = sceUserServiceGetForegroundUser(&fg);
+    if (frc != 0 || fg < 0) { KLOG("PADTHRU: no foreground user rc=0x%x\n", (unsigned)frc); return -1; }
+    for (int idx = 0; idx < 4; ++idx) {
+        int32_t h = scePadGetHandle(fg, 0, idx);
+        if (h < 0) continue;
+        ScePadData d;
+        int rc = pt_read(h, &d);
+        KLOG("PADTHRU: user=0x%x idx=%d h=0x%x rc=0x%x conn=%u quat.x=%f\n",
+             (unsigned)fg, idx, (unsigned)h, (unsigned)rc, d.connected, (double)d.quat.x);
+        if (rc < 0 || !d.connected) continue;
+        if (d.quat.x == PT_MARKER) continue;   /* that's us */
+        return h;
+    }
+    return -1;
+}
+
 /* ---------------------------------------------------------------- injector */
 static void *inject_thread(void *unused) {
     (void)unused;
@@ -466,6 +510,57 @@ static void *inject_thread(void *unused) {
             continue;
         }
         if (!g_injection_enabled) { sleep_ns(16000000); next = mono_ns(); continue; }
+
+        /* F6: physical DualSense drives the virtual one */
+        static int32_t phys_h = -1;
+        pthread_mutex_lock(&g_lock);
+        int want_thru = g_padthru;
+        pthread_mutex_unlock(&g_lock);
+        if (want_thru && phys_h < 0) {
+            phys_h = pt_find_physical();
+            if (phys_h < 0) {
+                pthread_mutex_lock(&g_lock); g_padthru = 0; pthread_mutex_unlock(&g_lock);
+                g_padthru_notify = 2;
+                KLOG("PADTHRU: no physical DualSense found\n");
+            } else {
+                g_padthru_notify = 1;
+                KLOG("PADTHRU: ON handle=0x%x\n", (unsigned)phys_h);
+            }
+        } else if (!want_thru && phys_h >= 0) {
+            phys_h = -1;
+            pthread_mutex_lock(&g_lock);
+            kbm_reset_motion(&g_engine);
+            g_pending_evt_ns = 0;
+            pthread_mutex_unlock(&g_lock);
+            g_padthru_notify = 0;
+            KLOG("PADTHRU: off\n");
+        }
+        if (phys_h >= 0) {
+            pthread_mutex_lock(&g_lock);
+            int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
+            int ptr_mode = g_engine.pointer_mode, mdpad = g_engine.map.mouse_dpad, calib = g_engine.calib_active;
+            pthread_mutex_unlock(&g_lock);
+            gta6_rawaim_poll(mono_ns(), is_gta6);
+            gta6_rawaim_update_active(is_gta6, ptr_mode, mdpad, calib, 1, 1);   /* raw aim off */
+            g_raw_active = 0;
+            ScePadData pp;
+            int rc = pt_read(phys_h, &pp);
+            if (rc < 0 || !pp.connected) {
+                KLOG("PADTHRU: lost physical DualSense rc=0x%x\n", (unsigned)rc);
+                phys_h = -1;
+                pthread_mutex_lock(&g_lock); g_padthru = 0; kbm_reset_motion(&g_engine); pthread_mutex_unlock(&g_lock);
+                g_padthru_notify = 3;
+                continue;
+            }
+            pp.connected = 1;
+            g_inject(&pp);
+            next += period;
+            uint64_t tn = mono_ns();
+            if (next > tn) sleep_ns(next - tn);
+            else next = tn;
+            continue;
+        }
+
         if (was_paused) {
             was_paused = 0;
             pthread_mutex_lock(&g_lock);
@@ -804,7 +899,8 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
         }
         if (f6 && !c->f6_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
-            set_paused_locked(!g_paused, "F6");
+            if (g_paused) set_paused_locked(0, "F6");          /* old full pause (web UI) -> resume */
+            else { g_padthru = !g_padthru; KLOG("F6: DualSense passthrough %s requested\n", g_padthru ? "ON" : "off"); }
             pthread_mutex_unlock(&g_lock);
         }
         if (f7 && !c->f7_was && !KBM_DIAG_ONLY) {
@@ -1535,6 +1631,17 @@ static void *watch_thread(void *unused) {
             if (on) NOTIFY("%s", kbm_tr("KBM: modo stick/minijuego (mouse/flechas = stick der., WASD = stick izq.). F7 para volver a Raw Aim",
                                         "KBM: Stick / Minigame mode (mouse/arrows = R-Stick, WASD = L-Stick). F7 to return to Raw Aim"));
             else NOTIFY("%s", kbm_tr("KBM: Raw Aim restaurado", "KBM: Raw Aim mode restored"));
+        }
+        if (g_padthru_notify >= 0) {
+            int n = g_padthru_notify;
+            g_padthru_notify = -1;
+            if (n == 1) NOTIFY("%s", kbm_tr("KBM: DualSense activo (F6 para volver a teclado/mouse)",
+                                            "KBM: DualSense in control (F6 to return to keyboard/mouse)"));
+            else if (n == 0) NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo", "KBM: keyboard/mouse in control"));
+            else if (n == 2) NOTIFY("%s", kbm_tr("KBM: no encuentro tu DualSense. Encendelo (PS) y pulsa F6",
+                                                 "KBM: no DualSense found. Turn it on (PS) and press F6"));
+            else NOTIFY("%s", kbm_tr("KBM: DualSense perdido, teclado/mouse activo",
+                                     "KBM: DualSense lost, keyboard/mouse in control"));
         }
         if (g_pause_notify >= 0) {
             int on = g_pause_notify;
