@@ -9,9 +9,6 @@ static void parse_klog_line(const char *line) {
     if (!strstr(line, "subType:22"))          return;
 }
 /* ── ugen detection ───────────────────────────────────────────────────── */
-static int32_t create_vda_for_slot(int slot) {
-        int br = shellui_pad_force_bind(dev_id, g_inject_uid);
-}
 int main(void) {
     /* Clean up any orphaned VDA devices */
     for (int dh=0; dh<64; dh++) { scePadVirtualDeviceDeleteDevice(dh); }
@@ -45,7 +42,7 @@ assert 'idle_lim && kbm_bridge_idle_seconds() >= idle_lim' in patched
 assert 'kbm_bridge_start(kbm_forward, notify)' in patched and 'kbm_bridge_set_vda(1)' in patched
 assert 'kbm_bridge_is_paused()' in patched and 'kbm_bridge_disable_injection()' in patched and 'klog_drain()' in patched
 assert '(n % 15000)' in patched
-assert 'g_kbm_vda_dev = dev_id;' in patched and 'kbm_bridge_rebind_take(&rb_user)' in patched
-assert 'g_kbm_phys_dev = pid;' in patched and patched.index('g_kbm_phys_dev = 0') < patched.index('g_kbm_vda_dev = dev_id;')
+assert 'g_kbm_phys_dev = pid;' in patched and 'kbm_bridge_resume_take()' in patched
+assert patched.index('shellui_pad_disconnect_device(phys)') < patched.index('kbm_bridge_set_paused(0)')
 assert '-lSceSystemService' in mk and 'kbm_http.c' in mk
 print('PASS: local Ghostcontrol patch anchors')

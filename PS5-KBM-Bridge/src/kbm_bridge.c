@@ -426,66 +426,19 @@ static int api_set_autostart(void *u, int on, char *msg, size_t n) {
 }
 
 /* ---------------------------------------------------------------- F6: controller swap */
-/* The physical DualSense stays on (Player 1). F6 moves the virtual DualSense to the
- * second logged-in user, so GTA (reads Player 1 only) sees just the physical pad; F6
- * again binds it back to Player 1 (last bound wins). Ghostcontrol does the binding
- * (shellui_pad_force_bind) from its main loop: kbm_bridge_rebind_take/_done. */
-extern int32_t sceUserServiceGetForegroundUser(int32_t *userId);
-extern int32_t sceUserServiceGetLoginUserIdList(void *list);
-static int g_padthru = 0;                   /* 1 = physical DualSense in control, guarded by g_lock */
-static volatile int g_padthru_notify = -1;  /* -1 none, 0 kbm, 1 pad, 2 no 2nd user, 4 bind failed */
-static volatile int g_rebind_pending = 0;   /* 0 idle, 1 requested, 2 taken by Ghostcontrol */
-static int32_t g_rebind_user = -1;          /* -1 = back to Player 1 */
-static int g_rebind_to_pad = 0;
-
-static int32_t second_login_user(void) {
-    int32_t fg = -1;
-    sceUserServiceGetForegroundUser(&fg);
-    struct { int32_t id[4]; } lst;
-    memset(&lst, 0xff, sizeof(lst));
-    int rc = sceUserServiceGetLoginUserIdList((void *)&lst);
-    KLOG("F6: foreground=0x%x login list rc=0x%x %x %x %x %x\n", (unsigned)fg, (unsigned)rc,
-         (unsigned)lst.id[0], (unsigned)lst.id[1], (unsigned)lst.id[2], (unsigned)lst.id[3]);
-    if (rc != 0) return -1;
-    for (int i = 0; i < 4; ++i)
-        if (lst.id[i] >= 0 && lst.id[i] != fg) return lst.id[i];
-    return -1;
-}
-static void f6_toggle(void) {   /* keyboard thread, lock NOT held */
-    if (g_rebind_pending) return;
-    pthread_mutex_lock(&g_lock);
-    int to_pad = !g_padthru;
-    pthread_mutex_unlock(&g_lock);
-    int32_t u = -1;
-    if (to_pad) {
-        u = second_login_user();
-        if (u < 0) { g_padthru_notify = 2; KLOG("F6: no second logged-in user\n"); return; }
-    }
-    g_rebind_user = u;
-    g_rebind_to_pad = to_pad;
-    g_rebind_pending = 1;
-    KLOG("F6: rebind virtual DualSense -> %s (0x%x)\n", to_pad ? "user 2" : "player 1", (unsigned)u);
-}
-int kbm_bridge_rebind_take(int32_t *user) {
-    if (g_rebind_pending != 1) return 0;
-    g_rebind_pending = 2;
-    *user = g_rebind_user;
+/* GTA keeps the pad it opened until that pad disappears, so binding users is not
+ * enough. F6 -> DualSense: pause = delete the virtual pad (GTA falls back to the
+ * physical DualSense on Player 1). F6 -> keyboard/mouse: Ghostcontrol turns the
+ * physical DualSense off (sceMbusDisconnectDevice) and only then the virtual pad is
+ * created again, so GTA has to pick it up. A short PS press turns the DualSense on. */
+static volatile int g_resume_req = 0;       /* F6 while paused: 1 = Ghostcontrol should turn the pad off */
+static volatile int g_padoff_notify = -1;   /* -1 none, 0 unknown pad, 1 turned off, 2 failed */
+int kbm_bridge_resume_take(void) {
+    if (!g_resume_req) return 0;
+    g_resume_req = 0;
     return 1;
 }
-int32_t kbm_bridge_second_user(void) { return second_login_user(); }
-void kbm_bridge_rebind_done(int rc, int have_physical) {
-    pthread_mutex_lock(&g_lock);
-    if (rc == 0) {
-        g_padthru = g_rebind_to_pad;
-        kbm_reset_motion(&g_engine);
-        g_padthru_notify = !have_physical ? 5 : g_padthru ? 1 : 0;
-    } else {
-        g_padthru_notify = 4;
-    }
-    pthread_mutex_unlock(&g_lock);
-    KLOG("F6: rebind rc=%d -> %s in control\n", rc, g_padthru ? "DualSense" : "keyboard/mouse");
-    g_rebind_pending = 0;
-}
+void kbm_bridge_padoff_result(int rc) { g_padoff_notify = rc; }
 
 /* ---------------------------------------------------------------- injector */
 static void *inject_thread(void *unused) {
@@ -528,32 +481,6 @@ static void *inject_thread(void *unused) {
             continue;
         }
         if (!g_injection_enabled) { sleep_ns(16000000); next = mono_ns(); continue; }
-
-        /* F6 swap: the virtual DualSense sits on user 2, the physical pad drives GTA.
-         * Keep the virtual pad neutral and raw aim off until F6 brings it back. */
-        pthread_mutex_lock(&g_lock);
-        int pad_mode = g_padthru;
-        pthread_mutex_unlock(&g_lock);
-        if (pad_mode) {
-            pthread_mutex_lock(&g_lock);
-            int is_gta6 = (strcmp(g_rt.title, "PPSA38500") == 0);
-            int ptr_mode = g_engine.pointer_mode, mdpad = g_engine.map.mouse_dpad, calib = g_engine.calib_active;
-            pthread_mutex_unlock(&g_lock);
-            gta6_rawaim_poll(mono_ns(), is_gta6);
-            gta6_rawaim_update_active(is_gta6, ptr_mode, mdpad, calib, 1, 1);   /* raw aim off */
-            g_raw_active = 0;
-            ScePadData neutral;
-            memset(&neutral, 0, sizeof(neutral));
-            neutral.leftStick.x = 128; neutral.leftStick.y = 128;
-            neutral.rightStick.x = 128; neutral.rightStick.y = 128;
-            neutral.quat.w = 1.0f;
-            neutral.connected = 1;
-            g_inject(&neutral);
-            was_paused = 1;            /* reset motion when keyboard/mouse take over again */
-            sleep_ns(16000000);
-            next = mono_ns();
-            continue;
-        }
 
         if (was_paused) {
             was_paused = 0;
@@ -893,10 +820,9 @@ static int on_report(void *user, int kind, const uint8_t *buf, uint32_t len, uin
         }
         if (f6 && !c->f6_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
-            int was_p = g_paused;
-            if (was_p) set_paused_locked(0, "F6");          /* old full pause (web UI) -> resume */
+            if (!g_paused) set_paused_locked(1, "F6");      /* delete virtual pad: DualSense takes over */
+            else if (!g_resume_req) { g_resume_req = 1; KLOG("F6: turn DualSense off, then resume\n"); }
             pthread_mutex_unlock(&g_lock);
-            if (!was_p) f6_toggle();
         }
         if (f7 && !c->f7_was && !KBM_DIAG_ONLY) {
             pthread_mutex_lock(&g_lock);
@@ -1627,26 +1553,20 @@ static void *watch_thread(void *unused) {
                                         "KBM: Stick / Minigame mode (mouse/arrows = R-Stick, WASD = L-Stick). F7 to return to Raw Aim"));
             else NOTIFY("%s", kbm_tr("KBM: Raw Aim restaurado", "KBM: Raw Aim mode restored"));
         }
-        if (g_padthru_notify >= 0) {
-            int n = g_padthru_notify;
-            g_padthru_notify = -1;
-            if (n == 1) NOTIFY("%s", kbm_tr("KBM: DualSense activo (F6 para volver a teclado/mouse)",
-                                            "KBM: DualSense in control (F6 to return to keyboard/mouse)"));
-            else if (n == 0) NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo", "KBM: keyboard/mouse in control"));
-            else if (n == 2) NOTIFY("%s", kbm_tr("KBM: F6 necesita un segundo usuario/invitado conectado",
-                                                 "KBM: F6 needs a second user/guest logged in"));
-            else if (n == 5) NOTIFY("%s", kbm_tr("KBM: no conozco tu DualSense. Apagalo y encendelo con el bridge activo, luego F6",
-                                                 "KBM: DualSense unknown. Turn it off and on while the bridge runs, then F6"));
-            else NOTIFY("%s", kbm_tr("KBM: F6 fallo al cambiar el mando (ver log)",
-                                     "KBM: F6 controller swap failed (see log)"));
+        if (g_padoff_notify >= 0) {
+            int n = g_padoff_notify;
+            g_padoff_notify = -1;
+            if (n == 0) NOTIFY("%s", kbm_tr("KBM: no conozco tu DualSense: apagalo vos una vez. Despues lo apaga F6",
+                                            "KBM: DualSense unknown: turn it off yourself once. After that F6 does it"));
+            else if (n == 2) NOTIFY("%s", kbm_tr("KBM: no pude apagar el DualSense (ver log)",
+                                                 "KBM: couldn't turn the DualSense off (see log)"));
         }
         if (g_pause_notify >= 0) {
             int on = g_pause_notify;
             g_pause_notify = -1;
-            if (on) NOTIFY("%s", kbm_tr("KBM: DualSense virtual desconectado — pulsa PS en tu DualSense. Apagalo y pulsa F6 para volver",
-                                        "KBM: Virtual DualSense disconnected — press PS on your DualSense. Turn it off & press F6 to resume"));
-            else NOTIFY("%s", kbm_tr("KBM: reconectando DualSense virtual...",
-                                        "KBM: reconnecting virtual DualSense..."));
+            if (on) NOTIFY("%s", kbm_tr("KBM: DualSense activo (pulsa PS si esta apagado). F6 = teclado/mouse",
+                                        "KBM: DualSense in control (press PS if it's off). F6 = keyboard/mouse"));
+            else NOTIFY("%s", kbm_tr("KBM: teclado/mouse activo", "KBM: keyboard/mouse in control"));
         }
         if (dirty) save_config();
         if ((tick % 30) == 0) update_ip();
@@ -1776,7 +1696,6 @@ void kbm_bridge_set_paused(int on) {
 void kbm_bridge_set_vda(int created) {
     pthread_mutex_lock(&g_lock);
     g_rt.vda = created;
-    if (!created) g_padthru = 0;   /* a new virtual pad is bound to Player 1 again */
     refresh_status_locked();
     pthread_mutex_unlock(&g_lock);
 }
