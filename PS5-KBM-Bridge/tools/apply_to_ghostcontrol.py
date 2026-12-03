@@ -44,19 +44,14 @@ def patched_ghost_main(main: str) -> str:
     marker = '/* ── ugen detection ───────────────────────────────────────────────────── */'
     callback = '''/* PS5-KBM-Bridge integration: one virtual DualSense, two USB HID inputs. */
 static void kbm_forward(const ScePadData *pad) { inject_pad(0, pad); }
-/* Turn off every pad SceShellUI sees on Player 1 (the virtual pad must not exist yet).
- * The pad handle doubles as its mbus device id. -1 = lookup failed, else pads turned off. */
-int shellui_pad_user_handles(int32_t userId, int32_t *out, int max);
+/* Turn off every wireless DualSense (id unknown, e.g. on before the payload started).
+ * -1 = SceShellUI unusable, else the number turned off. */
+int shellui_pad_disconnect_all_ds(uint64_t *last);
 static int kbm_pads_off_p1(void) {
-    int32_t hs[4];
-    int n = shellui_pad_user_handles(g_inject_uid, hs, 4);
-    int off = 0;
-    for (int i = 0; i < n; ++i) {
-        int d = shellui_pad_disconnect_device((uint64_t)(uint32_t)hs[i]);
-        gp_log("KBM: turn off pad 0x%x ret=%d\\n", (unsigned)hs[i], d);
-        if (d == 0) off++;
-    }
-    return n < 0 ? -1 : off;
+    uint64_t last = 0;
+    int n = shellui_pad_disconnect_all_ds(&last);
+    gp_log("KBM: DualSense scan-off: %d turned off (last 0x%llx)\\n", n, (unsigned long long)last);
+    return n;
 }
 static void klog_drain(void) {
     pthread_mutex_lock(&g_klog_lock);
@@ -227,23 +222,26 @@ static void klog_drain(void) {
 
 SHELLUI_USER_HANDLES = r'''
 
-/* PS5-KBM-Bridge: pad handles SceShellUI holds for userId (standard port, idx 0..3).
- * A physical pad's handle doubles as its mbus device id, so the bridge can turn a
- * DualSense off that was already on before the payload started. -1 = lookup failed. */
+/* PS5-KBM-Bridge: turn off every wireless DualSense, including one that was on
+ * before the payload started (its id was never seen in klog). Physical DualSense
+ * mbus ids look like (counter << 16) | 0x0301 (virtual ones end in 0x030d), so try
+ * sceMbusDisconnectDevice on all of them inside SceShellUI; unknown ids just fail.
+ * Returns the number turned off (*last = last id), -1 if SceShellUI was unusable. */
 int
-shellui_pad_user_handles(int32_t userId, int32_t *out, int max)
+shellui_pad_disconnect_all_ds(uint64_t *last)
 {
     pid_t pids[16];
     if (find_pids("SceShellUI", pids, 16) == 0) return -1;
     pid_t target_pid = pids[0];
     if (sys_ptrace(PT_ATTACH, target_pid, 0, 0) != 0) {
-        klog_printf("[Ghostpad] user_handles: PT_ATTACH failed errno=%d\n", errno);
+        klog_printf("[Ghostpad] ds_off_all: PT_ATTACH failed errno=%d\n", errno);
         return -1;
     }
     waitpid(target_pid, NULL, 0);
-    uint32_t libpad_h = 0;
+    uint32_t libmbus_h = 0, libpad_h = 0;
+    get_lib(target_pid, "libSceMbus", &libmbus_h);
     get_lib(target_pid, "libScePad", &libpad_h);
-    intptr_t fn = libpad_h ? resolve_sym(target_pid, libpad_h, "scePadGetHandle") : 0;
+    intptr_t fn = libmbus_h ? resolve_sym(target_pid, libmbus_h, "sceMbusDisconnectDevice") : 0;
     intptr_t trap_mem = libpad_h ? kernel_dynlib_init_addr(target_pid, libpad_h) : 0;
     if (!trap_mem && libpad_h) trap_mem = kernel_dynlib_fini_addr(target_pid, libpad_h);
     int n = -1;
@@ -252,23 +250,26 @@ shellui_pad_user_handles(int32_t userId, int32_t *out, int max)
         uint8_t int3 = 0xCC;
         pt_io_write(target_pid, trap_mem, &int3, 1);
         n = 0;
-        for (int idx = 0; idx < 4 && n < max; ++idx) {
-            int64_t h = pt_call(target_pid, fn, trap_mem, (uint64_t)(uint32_t)userId, 0, (uint64_t)idx, 0, 0, 0);
-            klog_printf("[Ghostpad] user_handles: scePadGetHandle(0x%x, 0, %d) -> 0x%llx\n",
-                        (uint32_t)userId, idx, (unsigned long long)h);
-            if ((int32_t)h >= 0) out[n++] = (int32_t)h;
+        for (uint64_t c = 1; c < 0x400; ++c) {
+            uint64_t id = (c << 16) | 0x0301;
+            int64_t r = pt_call(target_pid, fn, trap_mem, id, 0, 0, 0, 0, 0);
+            if ((int32_t)r == 0) {
+                klog_printf("[Ghostpad] ds_off_all: sceMbusDisconnectDevice(0x%llx) -> 0\n", (unsigned long long)id);
+                if (last) *last = id;
+                n++;
+            }
         }
+        klog_printf("[Ghostpad] ds_off_all: %d DualSense turned off\n", n);
     } else {
-        klog_printf("[Ghostpad] user_handles: scePadGetHandle @ 0x%lx trap 0x%lx\n", fn, trap_mem);
+        klog_printf("[Ghostpad] ds_off_all: sceMbusDisconnectDevice @ 0x%lx trap 0x%lx\n", fn, trap_mem);
     }
     sys_ptrace(PT_DETACH, target_pid, (caddr_t)1, 0);
     return n;
 }
 '''
 
-
 def patched_shellui_pad(src: str) -> str:
-    if 'shellui_pad_user_handles' in src:
+    if 'shellui_pad_disconnect_all_ds' in src:
         raise ValueError("shellui_pad.c already contains the KBM helper; refusing double patch")
     for need in ('shellui_pad_force_bind(uint64_t virtualDeviceId, int32_t userId)', 'pt_call(pid_t pid', 'resolve_sym(pid_t pid'):
         if need not in src:
